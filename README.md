@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/icon.png" alt="AgentsMosaic icon" width="160">
+</p>
+
 # AgentsMosaic
 
 File-based, in-repo task management for parallel agents, as a Claude Code plugin.
