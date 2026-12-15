@@ -1,0 +1,13 @@
+{
+  "name": "agentsmosaic",
+  "owner": {
+    "name": "Aviah Laor"
+  },
+  "plugins": [
+    {
+      "name": "mosaic",
+      "source": "./",
+      "description": "File-based, in-repo task management for parallel agents."
+    }
+  ]
+}

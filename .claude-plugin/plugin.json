@@ -1,0 +1,8 @@
+{
+  "name": "mosaic",
+  "displayName": "AgentsMosaic",
+  "version": "0.1.0",
+  "description": "File-based, in-repo task management for parallel agents: capture intent, plan a track of self-contained tasks, and run them with worker agents in separate worktrees. All state is committed in the repo.",
+  "license": "MIT",
+  "keywords": ["tasks", "parallel-agents", "worktrees", "planning", "refactoring"]
+}
