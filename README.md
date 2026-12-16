@@ -97,6 +97,8 @@ not). For a refactor, the plan pins down what must not change, which code is leg
 
 `.mosaic/config.yaml` is committed. Personal overrides go in `.mosaic/config.local.yaml`, which is not.
 
+Every setting is optional. These are the defaults:
+
 ```yaml
 specs: false                  # or the folder that holds your specs, such as .specs
 profiles:                     # which model and effort a worker gets
@@ -109,6 +111,9 @@ profiles:                     # which model and effort a worker gets
   demanding:                  # for tasks the planner marks as needing more
     model: fable
     effort: high
+planner:
+  model: fable
+  effort: high
 alternatives:                 # how many alternatives a worker records
   focused:
     min: 2
@@ -116,6 +121,10 @@ alternatives:                 # how many alternatives a worker records
   broad:
     min: 2
     max: 4
+  limits:
+    min: 1
+    max: 4
+allow_demanding: true
 on_conflict: resolve          # or stop
 worktree_setup: ""            # for example: uv sync --offline
 when_finished: []             # add open_pr to let the session push and open the pull request
@@ -124,10 +133,32 @@ limits:
   check_after_minutes: 15
   worker_timeout_minutes: 45
   task_attempts: 2
+  track_tokens: null
   pause_after_unfinished: 10
   landing_attempts: 2
   stop_after_troubled_landings: 3
 ```
+
+What each one is for:
+
+| Setting | Why it is there |
+|---|---|
+| `specs` | With a specs folder, the specs are the contract: a track can start from spec commits and tasks name the rules they implement. Without one, your existing tests are the contract. |
+| `profiles` | Fits the cost to the task. A focused task changes one place, and a cheaper model does it well. A broad task reaches across the code and gets a stronger one. `demanding` is for a task the planner marks as hard, whatever its reach. |
+| `planner` | The planner runs once per track and every worker builds on its plan, so a weak plan costs more than a strong planner does. |
+| `alternatives` | A worker records the alternatives it considered before it chooses one. That keeps it from taking the first idea and leaves its reasoning for the review and for you. `limits` are the bounds that no track's recommendation can pass. |
+| `allow_demanding` | Set it to `false` to keep the cost down: a task marked as demanding then runs with the profile of its scope. |
+| `on_conflict` | Who combines two changes that conflict at landing. `resolve`: the lead, because such a conflict is a rare race and usually small. `stop`: only you. |
+| `worktree_setup` | A new worktree has the code but no installed environment. This command makes the project runnable there, so the worker can run your checks. |
+| `when_finished` | What the session may do by itself when a track is closed. Empty means nothing leaves your machine. |
+| `limits.parallel_workers` | More workers finish sooner. They also load your machine and your account more, and race more often at landing. |
+| `limits.check_after_minutes` | When the lead first looks at a worker that has not reported. Before that, silence is normal. |
+| `limits.worker_timeout_minutes` | A worker past it is told to stop and its task is released, so a stuck worker does not spend tokens for hours. A task that needs longer is usually too big. |
+| `limits.task_attempts` | A task that failed this many times has a problem in the task itself, so it comes to you instead of going to one more worker. |
+| `limits.track_tokens` | A token budget for one track. Once it is passed, the lead stops dispatching and asks you. `null` means no budget. |
+| `limits.pause_after_unfinished` | Many tasks that ended dropped or waiting for your input mean the plan does not fit the code, or needs your decisions first. The board shows `PAUSE` and the lead asks you. It clears as you answer the tasks. |
+| `limits.landing_attempts` | See below. |
+| `limits.stop_after_troubled_landings` | See below. |
 
 `stop_after_troubled_landings` is a sign that something is wrong with the track, not a pause to click through.
 A landing should go through at once. Two things can get in its way: a conflict, which should be a rare race

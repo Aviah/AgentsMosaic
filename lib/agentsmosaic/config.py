@@ -18,30 +18,72 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 CONFLICT_MODES = ("resolve", "stop")
 FINISH_ACTIONS = ("open_pr",)
 
+# Each setting, with what it is for. The README's "Configuration" section says the
+# same to the user; keep the two in step.
 DEFAULTS: dict[str, Any] = {
+    # The version of the .mosaic/ layout. A config written for another version is
+    # refused instead of being half understood.
     "schema": SCHEMA_VERSION,
+    # The folder of behavior specs, or false. With specs, they are the contract: a
+    # track can start from spec commits and tasks name the rules they implement.
+    # Without, the existing tests are the contract.
     "specs": False,
+    # Which model and effort a worker gets, so the cost fits the task. A focused
+    # task changes one place and a cheaper model does it well; a broad one reaches
+    # across the code and needs a stronger model. "demanding" is for a task the
+    # planner marks as hard, whatever its reach.
     "profiles": {
         "focused": {"model": "sonnet", "effort": "medium"},
         "broad": {"model": "opus", "effort": "high"},
         "demanding": {"model": "fable", "effort": "high"},
     },
+    # The planner runs once per track and every worker builds on its plan, so a
+    # weak plan costs more than a strong planner does.
     "planner": {"model": "fable", "effort": "high"},
+    # How many alternatives a worker records before it chooses one. This keeps a
+    # worker from taking the first idea, and leaves the reasoning for the reviewer
+    # and the developer. A track may recommend its own range; "limits" are the
+    # bounds no recommendation can pass, which caps the cost.
     "alternatives": {
         "focused": {"min": 2, "max": 2},
         "broad": {"min": 2, "max": 4},
         "limits": {"min": 1, "max": 4},
     },
+    # Whether the planner's "demanding" mark is honored. False keeps the cost down:
+    # a marked task then runs with the profile of its scope.
     "allow_demanding": True,
+    # Who combines two changes that conflict at landing. "resolve": the lead, since
+    # such a conflict is a rare race and usually small. "stop": only the developer.
     "on_conflict": "resolve",
+    # A command run in every new worktree. A fresh worktree has the code but no
+    # installed environment; this makes the project runnable there, so the worker
+    # can run the checks. Empty when the main checkout's environment serves.
     "worktree_setup": "",
+    # What the session may do by itself when a track is closed. Empty: nothing
+    # leaves the machine. "open_pr" lets it push and open the pull request, after
+    # asking.
     "when_finished": [],
     "limits": {
+        # How many workers run at once. More is faster, and also more load on the
+        # machine and the account, and more races at landing.
         "parallel_workers": 4,
+        # When the lead first looks at a worker that has not reported. Before
+        # that, silence is normal and checking only spends the lead's context.
         "check_after_minutes": 15,
+        # How long one worker may run. A worker past it is told to stop and its
+        # task is released, so a stuck worker does not spend tokens for hours. A
+        # task that needs longer is usually too big and should be split.
         "worker_timeout_minutes": 45,
+        # How many times a task is given to a worker. A task that fails this many
+        # times has a problem in the task itself, so it goes to the developer
+        # instead of to one more worker.
         "task_attempts": 2,
+        # A token budget for one track, or null for none. Once passed, the lead
+        # stops dispatching and asks the developer.
         "track_tokens": None,
+        # How many tasks may end dropped or awaiting input before the board says
+        # PAUSE. Many of them mean the plan does not fit the code or needs the
+        # developer's decisions first. The pause clears as the tasks are answered.
         "pause_after_unfinished": 10,
         # How many times the tool tries the commit of one landing. A commit hook of the
         # repo may reject it; the lead fixes what the hook reports and continues, up to
