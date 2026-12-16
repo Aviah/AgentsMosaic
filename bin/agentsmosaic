@@ -36,6 +36,7 @@ else
 fi
 
 # --no-project, --no-config: the repo the tool works in must not affect how it runs.
+# --no-python-downloads: never fetch Python in the middle of a run; /mosaic:setup installs it once.
 # shellcheck disable=SC2086  # cache_option is one flag or nothing
-exec "$uv" run --quiet $cache_option --no-project --no-config --python 3.14 -- \
+exec "$uv" run --quiet $cache_option --no-project --no-config --no-python-downloads --python 3.14 -- \
     python "$root/lib/agentsmosaic_main.py" "$@"

@@ -42,16 +42,21 @@ A task that needs your decision goes to `awaiting_input` and does not block the 
 
 - Claude Code, with subagents available.
 - git 2.23 or later.
-- Python 3.9 or later on the PATH as `python3`. No packages to install.
+- [uv](https://docs.astral.sh/uv/), and Python 3.14 installed through it: `uv python install 3.14`.
+  `/mosaic:setup` checks both.
+
+The tool needs nothing else: its one library, PyYAML, ships inside the plugin. Each call runs offline and writes
+nothing outside the repo. Inside a sandbox it runs uv without a cache, unless you point `UV_CACHE_DIR` at a
+writable folder.
 
 ## Install
 
 ```
-/plugin marketplace add <owner>/agentsmosaic
+/plugin marketplace add Aviah/agents-mosaic
 /plugin install mosaic@agentsmosaic
 ```
 
-Or try it from a local copy: `claude --plugin-dir /path/to/agentsmosaic`.
+Or try it from a local copy: `claude --plugin-dir /path/to/agents-mosaic`.
 
 ## Commands
 
@@ -183,10 +188,14 @@ edit specs. AgentsMosaic does not need SpecMarshal and works without specs.
 
 ## Development
 
-The tool is `bin/agentsmosaic`, plain Python with a bundled YAML library under `lib/agentsmosaic/_vendor/`.
+The tool is the Python package in `lib/agentsmosaic/`. `bin/agentsmosaic` is a small launcher that runs it with
+uv and Python 3.14. PyYAML is bundled in `lib/agentsmosaic/_vendor/`; its README says how to update it.
 
 ```
-uv run --with pytest --with pyyaml pytest tests
+uv sync                         # the development environment: pytest and ruff
+uv run pytest                   # the tests
+uv run ruff check               # lint
+uv run ruff format              # format
 claude plugin validate . --strict
 ```
 
