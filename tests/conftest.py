@@ -1,12 +1,9 @@
 """Shared fixtures: a throwaway git repo with AgentsMosaic set up, and a planned track."""
 
-from __future__ import annotations
-
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List
 
 import pytest
 
@@ -65,7 +62,7 @@ def repo(project: Path) -> Repo:
 class Planned:
     repo: Repo
     track: TrackRef
-    tasks: List[TaskRef]
+    tasks: list[TaskRef]
 
 
 @pytest.fixture
@@ -84,6 +81,12 @@ def planned(repo: Repo) -> Planned:
     ops.plan_done(repo, track)
     ops.setup_done(repo, repo.find_track(track.full))
     return Planned(repo=repo, track=repo.find_track(track.full), tasks=[repo.find_task(t.id) for t in tasks])
+
+
+def with_local_config(repo: Repo, text: str) -> Repo:
+    """Write config.local.yaml and return a fresh Repo that reads it, as the next CLI call would."""
+    (repo.mosaic / "config.local.yaml").write_text(text, encoding="utf-8")
+    return Repo(repo.root)
 
 
 def worker_repo(claim: dict) -> Repo:

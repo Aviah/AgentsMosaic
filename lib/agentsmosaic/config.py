@@ -1,11 +1,9 @@
 """The plugin's configuration: built-in defaults, the project file, the local file."""
 
-from __future__ import annotations
-
 import copy
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from . import SCHEMA_VERSION
 from .document import load_yaml_file
@@ -20,37 +18,90 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 CONFLICT_MODES = ("resolve", "stop")
 FINISH_ACTIONS = ("open_pr",)
 
-DEFAULTS: Dict[str, Any] = {
+# Each setting, with what it is for. The README's "Configuration" section says the
+# same to the user; keep the two in step.
+DEFAULTS: dict[str, Any] = {
+    # The version of the .mosaic/ layout. A config written for another version is
+    # refused instead of being half understood.
     "schema": SCHEMA_VERSION,
+    # The folder of behavior specs, or false. With specs, they are the contract: a
+    # track can start from spec commits and tasks name the rules they implement.
+    # Without, the existing tests are the contract.
     "specs": False,
+    # Which model and effort a worker gets, so the cost fits the task. A focused
+    # task changes one place and a cheaper model does it well; a broad one reaches
+    # across the code and needs a stronger model. "demanding" is for a task the
+    # planner marks as hard, whatever its reach.
     "profiles": {
         "focused": {"model": "sonnet", "effort": "medium"},
         "broad": {"model": "opus", "effort": "high"},
         "demanding": {"model": "fable", "effort": "high"},
     },
+    # The planner runs once per track and every worker builds on its plan, so a
+    # weak plan costs more than a strong planner does.
     "planner": {"model": "fable", "effort": "high"},
+    # How many alternatives a worker records before it chooses one. This keeps a
+    # worker from taking the first idea, and leaves the reasoning for the reviewer
+    # and the developer. A track may recommend its own range; "limits" are the
+    # bounds no recommendation can pass, which caps the cost.
     "alternatives": {
         "focused": {"min": 2, "max": 2},
         "broad": {"min": 2, "max": 4},
         "limits": {"min": 1, "max": 4},
     },
+    # Whether the planner's "demanding" mark is honored. False keeps the cost down:
+    # a marked task then runs with the profile of its scope.
     "allow_demanding": True,
+    # Who combines two changes that conflict at landing. "resolve": the lead, since
+    # such a conflict is a rare race and usually small. "stop": only the developer.
     "on_conflict": "resolve",
+    # A command run in every new worktree. A fresh worktree has the code but no
+    # installed environment; this makes the project runnable there, so the worker
+    # can run the checks. Empty when the main checkout's environment serves.
     "worktree_setup": "",
+    # What the session may do by itself when a track is closed. Empty: nothing
+    # leaves the machine. "open_pr" lets it push and open the pull request, after
+    # asking.
     "when_finished": [],
     "limits": {
+        # How many workers run at once. More is faster, and also more load on the
+        # machine and the account, and more races at landing.
         "parallel_workers": 4,
+        # When the lead first looks at a worker that has not reported. Before
+        # that, silence is normal and checking only spends the lead's context.
         "check_after_minutes": 15,
+        # How long one worker may run. A worker past it is told to stop and its
+        # task is taken back, so a stuck worker does not spend tokens for hours. A
+        # task that needs longer is usually too big and should be split.
         "worker_timeout_minutes": 45,
+        # How many times a task is given to a worker. A task that fails this many
+        # times has a problem in the task itself, so it goes to the developer
+        # instead of to one more worker.
         "task_attempts": 2,
+        # A token budget for one track, or null for none. Once passed, the lead
+        # stops dispatching and asks the developer.
         "track_tokens": None,
+        # How many tasks may end dropped or awaiting input before the board says
+        # PAUSE. Many of them mean the plan does not fit the code or needs the
+        # developer's decisions first. The pause clears as the tasks are answered.
         "pause_after_unfinished": 10,
-        "pause_after_conflicts": 3,
+        # How many times the tool tries the commit of one landing. A commit hook of the
+        # repo may reject it; the lead fixes what the hook reports and continues, up to
+        # this number, then backs out and hands the task to the developer.
+        "landing_attempts": 2,
+        # A sign that the track has a problem, not a pause to click through. A landing
+        # should go through at once: a conflict is a rare race, and a rejected commit
+        # means a worker handed over code the repo's hooks do not accept. This many
+        # troubled landings in one track means the plan has overlapping tasks, or the
+        # readiness checks miss what the hooks check. The board then says STOP, and it
+        # stays until the developer re-plans, closes the track, or raises this number
+        # on purpose.
+        "stop_after_troubled_landings": 3,
     },
 }
 
 
-def _merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
+def _merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     merged = copy.deepcopy(base)
     for key, value in override.items():
         if isinstance(value, dict) and isinstance(merged.get(key), dict):
@@ -60,8 +111,8 @@ def _merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
     return merged
 
 
-def _unknown_keys(data: Dict[str, Any], reference: Dict[str, Any], prefix: str = "") -> List[str]:
-    unknown: List[str] = []
+def _unknown_keys(data: dict[str, Any], reference: dict[str, Any], prefix: str = "") -> list[str]:
+    unknown: list[str] = []
     for key, value in data.items():
         if key not in reference:
             unknown.append(prefix + key)
@@ -79,12 +130,12 @@ class Profile:
 
 @dataclass(frozen=True)
 class Config:
-    data: Dict[str, Any]
+    data: dict[str, Any]
 
     # -- simple values -------------------------------------------------------
 
     @property
-    def specs_dir(self) -> Optional[str]:
+    def specs_dir(self) -> str | None:
         value = self.data.get("specs")
         return value if isinstance(value, str) and value.strip() else None
 
@@ -101,10 +152,10 @@ class Config:
         return str(self.data.get("worktree_setup") or "").strip()
 
     @property
-    def when_finished(self) -> List[str]:
+    def when_finished(self) -> list[str]:
         return list(self.data.get("when_finished") or [])
 
-    def limit(self, name: str) -> Optional[int]:
+    def limit(self, name: str) -> int | None:
         value = self.data["limits"].get(name)
         return int(value) if value is not None else None
 
@@ -118,9 +169,7 @@ class Config:
         entry = self.data["planner"]
         return Profile(name="planner", model=str(entry["model"]), effort=str(entry["effort"]))
 
-    def alternatives_range(
-        self, scope: str, track_range: Optional[Dict[str, int]] = None
-    ) -> Tuple[int, int, bool]:
+    def alternatives_range(self, scope: str, track_range: dict[str, int] | None = None) -> tuple[int, int, bool]:
         """The (min, max) of alternatives for a task, and whether it was clamped.
 
         A track's recommendation wins over the scope default, inside the hard limits.
@@ -133,7 +182,7 @@ class Config:
         return low, high, clamped
 
 
-def validate(data: Dict[str, Any]) -> List[str]:
+def validate(data: dict[str, Any]) -> list[str]:
     problems = [f"unknown setting '{key}'" for key in _unknown_keys(data, DEFAULTS)]
     if data.get("schema") != SCHEMA_VERSION:
         problems.append(f"'schema' must be {SCHEMA_VERSION}")
@@ -164,8 +213,15 @@ def validate(data: Dict[str, Any]) -> List[str]:
     if not (isinstance(finished, list) and all(item in FINISH_ACTIONS for item in finished)):
         problems.append(f"'when_finished' may contain: {', '.join(FINISH_ACTIONS)}")
     limits = data.get("limits", {})
-    for name in ("parallel_workers", "check_after_minutes", "worker_timeout_minutes", "task_attempts",
-                 "pause_after_unfinished", "pause_after_conflicts"):
+    for name in (
+        "parallel_workers",
+        "check_after_minutes",
+        "worker_timeout_minutes",
+        "task_attempts",
+        "pause_after_unfinished",
+        "landing_attempts",
+        "stop_after_troubled_landings",
+    ):
         value = limits.get(name)
         if not (isinstance(value, int) and not isinstance(value, bool) and value >= 1):
             problems.append(f"limits.{name} must be a whole number of 1 or more")

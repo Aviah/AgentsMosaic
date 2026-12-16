@@ -1,9 +1,5 @@
 """Error types. Each maps to a process exit code in the CLI."""
 
-from __future__ import annotations
-
-from typing import List
-
 
 class MosaicError(Exception):
     """Something is wrong with the repo, the files or the call."""
@@ -22,9 +18,24 @@ class MergeConflict(MosaicError):
 
     exit_code = 3
 
-    def __init__(self, message: str, files: List[str], next_step: str = "") -> None:
+    def __init__(self, message: str, files: list[str], next_step: str = "", report: str = "") -> None:
         super().__init__(message)
         self.files = files
+        self.next_step = next_step
+        self.report = report  # what each side did to each file, when it is known
+
+
+class CommitRejected(MosaicError):
+    """The commit of a landing failed, usually because a commit hook of the repo rejected it.
+
+    The landing is left in progress, so it can be continued or backed out.
+    """
+
+    exit_code = 5
+
+    def __init__(self, message: str, output: str, next_step: str = "") -> None:
+        super().__init__(message)
+        self.output = output  # what git and the hook printed
         self.next_step = next_step
 
 
@@ -33,6 +44,6 @@ class ValidationFailed(MosaicError):
 
     exit_code = 4
 
-    def __init__(self, problems: List[str]) -> None:
+    def __init__(self, problems: list[str]) -> None:
         super().__init__("\n".join(problems))
         self.problems = problems

@@ -1,16 +1,14 @@
 """The workflow against a real git repo: plan, claim, finish, land, and the other endings."""
 
-from __future__ import annotations
-
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from agentsmosaic import fingerprint, ops, schema
-from agentsmosaic.errors import MergeConflict, Refused, ValidationFailed
-from agentsmosaic.store import Repo
-
-from conftest import Planned, fill, git, record_decision, worker_repo
+from agentsmosaic import cli, fingerprint, ops, schema
+from agentsmosaic.errors import CommitRejected, MergeConflict, Refused, ValidationFailed
+from agentsmosaic.store import Repo, TaskRef
+from conftest import Planned, fill, git, record_decision, with_local_config, worker_repo
 
 
 def commit_work(worktree: Path, message: str = "work") -> None:
@@ -19,10 +17,15 @@ def commit_work(worktree: Path, message: str = "work") -> None:
     git(worktree, "commit", "-m", message)
 
 
-def finish(planned: Planned, claim: dict, file: str, content: str) -> None:
-    """A worker changes one file, records its decision, and finishes the task."""
+def finish(planned: Planned, claim: dict, file: str, content: str | bytes | None) -> None:
+    """A worker changes one file (``None`` deletes it), records its decision, and finishes the task."""
     worktree = Path(claim["worktree"])
-    (worktree / file).write_text(content, encoding="utf-8")
+    if content is None:
+        (worktree / file).unlink()
+    elif isinstance(content, bytes):
+        (worktree / file).write_bytes(content)
+    else:
+        (worktree / file).write_text(content, encoding="utf-8")
     worker = worker_repo(claim)
     record_decision(worker, worker.current_task())
     commit_work(worktree)
@@ -141,8 +144,7 @@ def test_dependencies_first_list_and_area_hold_tasks_back(repo: Repo) -> None:
 
 
 def test_parallel_limit(planned: Planned) -> None:
-    repo = planned.repo
-    (repo.mosaic / "config.local.yaml").write_text("limits:\n  parallel_workers: 1\n", encoding="utf-8")
+    repo = with_local_config(planned.repo, "limits:\n  parallel_workers: 1\n")
     ops.claim(repo, planned.tasks[0].id)
     with pytest.raises(Refused):
         ops.claim(repo, planned.tasks[1].id)
@@ -247,7 +249,8 @@ def test_done_is_refused_when_the_branch_is_behind(planned: Planned) -> None:
     commit_work(worktree)
     with pytest.raises(Refused) as caught:
         ops.finish_done(worker)
-    assert "behind" in str(caught.value)
+    # the integration branch is two commits ahead; only the landed one counts
+    assert "1 landed commit(s) behind" in str(caught.value)
 
     git(worktree, "merge", planned.track.branch, "-m", "update")
     ops.finish_done(worker)
@@ -256,6 +259,21 @@ def test_done_is_refused_when_the_branch_is_behind(planned: Planned) -> None:
     assert (repo.root / "other.py").read_text(encoding="utf-8") == "VALUE = 2\n"
     # the worker's own commits and its merge collapse into one landed commit
     assert git(repo.root, "rev-list", "--count", "--merges", "HEAD") == "0"
+
+
+def test_bookkeeping_commits_do_not_put_a_branch_behind(planned: Planned) -> None:
+    """Commits that change only ``.mosaic/`` bring a worker nothing to merge, so they do not hold it back."""
+    repo = planned.repo
+    first = ops.claim(repo, planned.tasks[0].id)
+    # After the first worker started: a claim, a note in the log, and a task that ends without code.
+    second = ops.claim(repo, planned.tasks[1].id)
+    ops.add_log(repo, repo.find_track(planned.track.full), "the second worker asked about the setup")
+    ops.finish_drop(worker_repo(second), "not needed")
+    assert ops.land(repo, planned.tasks[1].id)["state"] == schema.DROPPED
+    assert int(git(Path(first["worktree"]), "rev-list", "--count", f"HEAD..{planned.track.branch}")) == 3
+
+    finish(planned, first, "app.py", MORNING)
+    assert ops.land(repo, planned.tasks[0].id)["state"] == schema.DONE
 
 
 def test_done_is_refused_during_an_unfinished_merge(planned: Planned) -> None:
@@ -270,51 +288,284 @@ def test_done_is_refused_during_an_unfinished_merge(planned: Planned) -> None:
     worker = worker_repo(second)
     record_decision(worker, worker.current_task())
     commit_work(worktree)
-    with pytest.raises(Exception):
+    with pytest.raises(subprocess.CalledProcessError):  # the merge stops on the conflict
         git(worktree, "merge", planned.track.branch, "-m", "update")
     with pytest.raises(Refused):
         ops.finish_done(worker)
 
 
-def _race(planned: Planned) -> None:
+MORNING = "def greet():\n    return 'good morning'\n"
+EVENING = "def greet():\n    return 'good evening'\n"
+
+
+def _race(
+    planned: Planned,
+    file: str = "app.py",
+    first: str | bytes | None = MORNING,
+    second: str | bytes | None = EVENING,
+) -> None:
     """Two workers finish the same file from the same base; the first one lands."""
     repo = planned.repo
-    first = ops.claim(repo, planned.tasks[0].id)
-    second = ops.claim(repo, planned.tasks[1].id)
-    finish(planned, first, "app.py", "def greet():\n    return 'good morning'\n")
-    finish(planned, second, "app.py", "def greet():\n    return 'good evening'\n")
+    one = ops.claim(repo, planned.tasks[0].id)
+    two = ops.claim(repo, planned.tasks[1].id)
+    finish(planned, one, file, first)
+    finish(planned, two, file, second)
     ops.land(repo, planned.tasks[0].id)
+
+
+def _conflict(planned: Planned) -> list[str]:
+    """Land the late task of a race and return the files it conflicts in."""
+    with pytest.raises(MergeConflict) as caught:
+        ops.land(planned.repo, planned.tasks[1].id)
+    return caught.value.files
 
 
 def test_a_race_at_landing_is_resolved_by_the_lead(planned: Planned) -> None:
     repo, late = planned.repo, planned.tasks[1]
     _race(planned)
-    with pytest.raises(MergeConflict) as caught:
-        ops.land(repo, late.id)
-    assert caught.value.files == ["app.py"]
+    assert _conflict(planned) == ["app.py"]
     assert ops.status(repo, repo.find_track(planned.track.full))["landing_in_progress"] == late.id
 
-    with pytest.raises(MergeConflict):
-        ops.land(repo, late.id, resume=True)
     (repo.root / "app.py").write_text("def greet():\n    return 'good morning and evening'\n", encoding="utf-8")
-    result = ops.land(repo, late.id, resume=True)
+    result = ops.land(repo, late.id, resume=True, resolved=["app.py"])
     assert result["resolved_conflict"]
     assert repo.find_task(late.id).state == schema.DONE
     assert repo.git.is_clean()
     board = ops.status(repo, repo.find_track(planned.track.full))
-    assert board["conflicts"] == 1 and board["landing_in_progress"] is None
+    assert board["landing_conflicts"] == 1 and board["landing_in_progress"] is None
+
+
+def test_the_board_says_stop_at_the_limit_and_counts_only_landings(planned: Planned) -> None:
+    repo, late = with_local_config(planned.repo, "limits:\n  stop_after_troubled_landings: 2\n"), planned.tasks[1]
+    _race(planned)
+    _conflict(planned)
+    (repo.root / "app.py").write_text("def greet():\n    return 'good day'\n", encoding="utf-8")
+    ops.land(repo, late.id, resume=True, resolved=["app.py"])
+    # the lead's own note uses the same words; it is not a second troubled landing
+    ops.add_log(
+        repo, repo.find_track(planned.track.full), f"land `{late.id}` as done after a resolved conflict: kept both"
+    )
+    board = ops.status(repo, repo.find_track(planned.track.full))
+    assert board["troubled_landings"] == 1
+    assert "STOP" not in cli._board_text(board)
+
+    board.update(troubled_landings=2, rejected_commits=1)
+    text = cli._board_text(board)
+    assert "STOP: 2 landings did not go through at once (limit 2): 1 with a conflict, 1 with a rejected commit" in text
+
+
+# --- a commit that the repo's hook rejects ----------------------------------------
+
+
+def reject_commits(repo: Repo) -> Path:
+    """Give the repo a commit hook that rejects every commit while the returned flag file exists."""
+    flag = repo.root.parent / "reject-commits"
+    hook = repo.git.common_dir() / "hooks" / "pre-commit"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text(f'#!/bin/sh\nif [ -f "{flag}" ]; then echo "hook: bad format" >&2; exit 1; fi\n', encoding="utf-8")
+    hook.chmod(0o755)
+    fingerprint.record(repo)  # the hook is the developer's own, not something that crept in
+    flag.touch()
+    return flag
+
+
+def _finished_task(planned: Planned) -> TaskRef:
+    """One task, finished by its worker with a note for the track, ready to land."""
+    task = planned.tasks[0]
+    claim = ops.claim(planned.repo, task.id)
+    worker = worker_repo(claim)
+    current = worker.current_task()
+    current.doc.set_section(schema.SEC_NOTES, "The formatter lives in app.py.")
+    worker.save_task(current)
+    finish(planned, claim, "app.py", MORNING)
+    return task
+
+
+def test_a_landing_whose_commit_is_rejected_can_be_continued(planned: Planned) -> None:
+    repo, task = planned.repo, _finished_task(planned)
+    flag = reject_commits(repo)
+    with pytest.raises(CommitRejected) as caught:
+        ops.land(repo, task.id, tokens=100)
+    assert "hook: bad format" in caught.value.output and "--continue" in caught.value.next_step
+    track = repo.find_track(planned.track.full)
+    assert ops.status(repo, track)["landing_in_progress"] == task.id
+    with pytest.raises(Refused):
+        ops.land(repo, task.id)  # it is under way; it is continued or backed out, not started again
+
+    flag.unlink()  # the lead fixed what the hook reported
+    result = ops.land(repo, task.id, resume=True)
+    assert result["attempts"] == 2 and not result["resolved_conflict"]
+    assert repo.find_task(task.id).state == schema.DONE and repo.git.is_clean()
+    # the notes and the log entry were written once, and the entry says what happened
+    track = repo.find_track(planned.track.full)
+    assert track.doc.section(schema.TSEC_NOTES).count("The formatter lives in app.py.") == 1
+    entries = [line for line in track.log_path.read_text(encoding="utf-8").splitlines() if f"land `{task.id}`" in line]
+    assert len(entries) == 1 and "as done after a rejected commit:" in entries[0]
+    board = ops.status(repo, track)
+    assert board["tokens"] == 100
+    assert (board["troubled_landings"], board["rejected_commits"], board["landing_conflicts"]) == (1, 1, 0)
+
+
+def test_the_commit_of_a_landing_is_tried_a_limited_number_of_times(planned: Planned) -> None:
+    repo, task = planned.repo, _finished_task(planned)
+    flag = reject_commits(repo)
+    with pytest.raises(CommitRejected):
+        ops.land(repo, task.id)
+    with pytest.raises(CommitRejected) as caught:
+        ops.land(repo, task.id, resume=True)
+    assert "last attempt" in caught.value.next_step
+    with pytest.raises(Refused) as refused:
+        ops.land(repo, task.id, resume=True)
+    assert "landing_attempts" in str(refused.value)
+
+    flag.unlink()
+    assert ops.land(repo, task.id, abort=True)["logged"]
+    assert repo.git.is_clean() and repo.find_task(task.id).state == schema.CLAIMED
+    board = ops.status(repo, repo.find_track(planned.track.full))
+    assert board["landing_in_progress"] is None
+    assert (board["troubled_landings"], board["rejected_commits"]) == (1, 1)
+
+
+def test_backing_out_leaves_a_clean_tree_even_when_its_own_commit_is_rejected(planned: Planned) -> None:
+    repo, task = planned.repo, _finished_task(planned)
+    reject_commits(repo)
+    head = repo.git.head()
+    with pytest.raises(CommitRejected):
+        ops.land(repo, task.id)
+    assert not ops.land(repo, task.id, abort=True)["logged"]
+    assert repo.git.is_clean() and repo.git.head() == head
+    assert ops.status(repo, repo.find_track(planned.track.full))["landing_in_progress"] is None
+
+
+def test_there_is_nothing_to_back_out_without_a_landing_in_progress(planned: Planned) -> None:
+    with pytest.raises(Refused):
+        ops.land(planned.repo, planned.tasks[0].id, abort=True)
+
+
+def test_a_conflicted_file_must_be_named_as_resolved(planned: Planned) -> None:
+    repo, late = planned.repo, planned.tasks[1]
+    _race(planned)
+    _conflict(planned)
+    (repo.root / "app.py").write_text("def greet():\n    return 'good day'\n", encoding="utf-8")
+    for names in ([], ["other.py"]):
+        with pytest.raises(MergeConflict) as caught:
+            ops.land(repo, late.id, resume=True, resolved=names)
+        assert caught.value.files == ["app.py"] and "not named" in str(caught.value)
+    assert ops.land(repo, late.id, resume=True, resolved=["./app.py"])["resolved_conflict"]
+
+
+def test_a_named_file_that_still_has_markers_is_refused(planned: Planned) -> None:
+    repo, late = planned.repo, planned.tasks[1]
+    _race(planned)
+    _conflict(planned)
+    with pytest.raises(MergeConflict) as caught:
+        ops.land(repo, late.id, resume=True, resolved=["app.py"])
+    assert caught.value.files == ["app.py"] and "markers" in str(caught.value)
+    # A file may hold such lines for its own reasons; then the lead says so.
+    ops.land(repo, late.id, resume=True, resolved=["app.py"], allow_markers=True)
+    assert "<<<<<<< " in (repo.root / "app.py").read_text(encoding="utf-8")
+
+
+def test_a_conflict_in_a_file_with_a_non_ascii_name_is_not_taken_as_resolved(planned: Planned) -> None:
+    # git quotes such a name ("caf\303\251.py") unless asked for the exact one.
+    repo, late = planned.repo, planned.tasks[1]
+    _race(planned, "café.py", "x = 1\n", "x = 2\n")
+    assert _conflict(planned) == ["café.py"]
+    with pytest.raises(MergeConflict) as caught:
+        ops.land(repo, late.id, resume=True, resolved=["café.py"])
+    assert caught.value.files == ["café.py"]
+
+    (repo.root / "café.py").write_text("x = 3\n", encoding="utf-8")
+    ops.land(repo, late.id, resume=True, resolved=["café.py"])
+    assert (repo.root / "café.py").read_text(encoding="utf-8") == "x = 3\n"
+    assert repo.git.is_clean()
+
+
+def test_a_deleted_file_changed_by_the_late_task_does_not_come_back_unnoticed(planned: Planned) -> None:
+    # git leaves the late task's version in place, with no markers in it.
+    repo, late = planned.repo, planned.tasks[1]
+    _race(planned, "app.py", None, EVENING)
+    assert _conflict(planned) == ["app.py"]
+    with pytest.raises(MergeConflict):
+        ops.land(repo, late.id, resume=True)
+    (repo.root / "app.py").unlink()  # what has landed stays: the file remains deleted
+    ops.land(repo, late.id, resume=True, resolved=["app.py"])
+    assert not (repo.root / "app.py").exists()
+    assert repo.git.is_clean()
+
+
+def test_a_binary_conflict_is_not_taken_as_resolved(planned: Planned) -> None:
+    # git cannot put markers in a binary file; it leaves the landed version in place.
+    repo, late = planned.repo, planned.tasks[1]
+    _race(planned, "logo.bin", b"\x00\x01one", b"\x00\x01two")
+    assert _conflict(planned) == ["logo.bin"]
+    with pytest.raises(MergeConflict):
+        ops.land(repo, late.id, resume=True)
+    ops.land(repo, late.id, resume=True, resolved=["logo.bin"])
+    assert (repo.root / "logo.bin").read_bytes() == b"\x00\x01one"
+    assert repo.git.is_clean()
+
+
+def test_the_conflict_report_says_what_each_side_did(planned: Planned) -> None:
+    repo, landed, late = planned.repo, planned.tasks[0], planned.tasks[1]
+    _race(planned)
+    with pytest.raises(MergeConflict) as caught:
+        ops.land(repo, late.id)
+    report = ops.conflict_report(repo)
+    assert caught.value.report == report["text"]
+    assert report["task"] == late.id
+    (file,) = report["files"]
+    assert file["path"] == "app.py" and file["has_markers"]
+    assert "changed on both sides" in file["kind"]
+    # the lead learns which landed task to read, without working it out
+    assert file["landed_by"] == [f"task {landed.id} ({landed.title}): {repo.relative(repo.find_task(landed.id).path)}"]
+    assert "+    return 'good morning'" in file["landed_change"]
+    assert "+    return 'good evening'" in file["incoming_change"]
+
+
+def test_the_conflict_report_names_the_kinds_that_have_no_markers(planned: Planned) -> None:
+    repo = planned.repo
+    _race(planned, "app.py", None, EVENING)
+    _conflict(planned)
+    (file,) = ops.conflict_report(repo)["files"]
+    assert not file["has_markers"]
+    assert file["kind"].startswith("deleted on the integration branch, changed by the task")
+    assert file["landed_change"] == "deleted the file"
+    assert file["incoming_change"].startswith("changed the file:")
+
+
+def test_the_conflict_report_of_a_binary_file(planned: Planned) -> None:
+    _race(planned, "logo.bin", b"\x00\x01one", b"\x00\x01two")
+    _conflict(planned)
+    (file,) = ops.conflict_report(planned.repo)["files"]
+    assert file["kind"].startswith("binary file") and not file["has_markers"]
+    assert file["landed_change"] == file["incoming_change"] == "added the file (binary, nothing to show)"
+
+
+def test_a_long_change_is_cut_short_in_the_conflict_report(planned: Planned) -> None:
+    _race(planned, "long.txt", "".join(f"a{n}\n" for n in range(200)), "".join(f"b{n}\n" for n in range(200)))
+    _conflict(planned)
+    (file,) = ops.conflict_report(planned.repo)["files"]
+    assert file["landed_change"].splitlines()[-1] == "... 161 more line(s)"
+
+
+def test_there_is_no_conflict_report_without_a_landing_in_progress(planned: Planned) -> None:
+    with pytest.raises(Refused):
+        ops.conflict_report(planned.repo)
 
 
 def test_a_conflicted_landing_can_be_backed_out(planned: Planned) -> None:
     repo, late = planned.repo, planned.tasks[1]
     _race(planned)
-    head = repo.git.head()
     with pytest.raises(MergeConflict):
         ops.land(repo, late.id)
-    ops.land(repo, late.id, abort=True)
-    assert repo.git.is_clean() and repo.git.head() == head
+    assert ops.land(repo, late.id, abort=True)["logged"]
+    assert repo.git.is_clean()
     assert repo.find_task(late.id).state == schema.CLAIMED
     assert "good morning" in (repo.root / "app.py").read_text(encoding="utf-8")
+    # a landing that was backed out did not go through either; the board counts it
+    board = ops.status(repo, repo.find_track(planned.track.full))
+    assert (board["troubled_landings"], board["landing_conflicts"]) == (1, 1)
 
 
 # --- the other endings ------------------------------------------------------------
@@ -374,9 +625,7 @@ def test_a_discovered_task_rides_with_the_worker(planned: Planned) -> None:
     repo, task = planned.repo, planned.tasks[0]
     claim = ops.claim(repo, task.id)
     worker = worker_repo(claim)
-    found = ops.create_task(
-        worker, "Fix the typo", "bug", "focused", "greeting", discovered_during=task.id
-    )
+    found = ops.create_task(worker, "Fix the typo", "bug", "focused", "greeting", discovered_during=task.id)
     fill(worker, found)
     finish(planned, claim, "app.py", "def greet():\n    return 'good morning'\n")
     ops.land(repo, task.id)
@@ -413,17 +662,115 @@ def test_a_task_that_depends_on_an_unanswered_task_waits(repo: Repo) -> None:
 # --- limits -----------------------------------------------------------------------
 
 
-def test_release_returns_to_backlog_then_to_awaiting_input(planned: Planned) -> None:
+def test_unclaim_returns_to_backlog_then_to_awaiting_input(planned: Planned) -> None:
     repo, task = planned.repo, planned.tasks[0]
     claim = ops.claim(repo, task.id)
-    assert ops.release(repo, task.id, "timeout")["state"] == schema.BACKLOG
+    result = ops.unclaim(repo, task.id, "timeout")
+    assert result["state"] == schema.BACKLOG
+    assert result["kept"] is None  # the worker had made nothing
     assert not Path(claim["worktree"]).exists()
+    assert not repo.git.branch_exists(claim["branch"])
 
     ops.claim(repo, task.id)
-    assert ops.release(repo, task.id, "timeout")["state"] == schema.AWAITING_INPUT
-    released = repo.find_task(task.id)
-    assert "timeout" in released.doc.section(schema.SEC_QUESTIONS)
-    assert schema.claim_count(released.doc) == 2
+    assert ops.unclaim(repo, task.id, "timeout")["state"] == schema.AWAITING_INPUT
+    unclaimed = repo.find_task(task.id)
+    assert "timeout" in unclaimed.doc.section(schema.SEC_QUESTIONS)
+    assert schema.claim_count(unclaimed.doc) == 2
+
+
+# --- work that did not land is kept -----------------------------------------------
+
+
+def test_unclaim_keeps_what_the_worker_made_committed_or_not(planned: Planned) -> None:
+    repo, task = planned.repo, planned.tasks[0]
+    claim = ops.claim(repo, task.id)
+    worktree = Path(claim["worktree"])
+    (worktree / "app.py").write_text(MORNING, encoding="utf-8")
+    commit_work(worktree)
+    (worktree / "app.py").write_text(EVENING, encoding="utf-8")  # changed again, not committed
+    (worktree / "draft.py").write_text("DRAFT = 1\n", encoding="utf-8")  # new, never added
+
+    kept = ops.unclaim(repo, task.id, "stalled", to=schema.AWAITING_INPUT)["kept"]
+    assert kept == repo.kept_branch(task.id, 1)
+    assert git(repo.root, "show", f"{kept}:app.py") + "\n" == EVENING
+    assert git(repo.root, "show", f"{kept}:draft.py") == "DRAFT = 1"
+    assert git(repo.root, "show", f"{kept}~1:app.py") + "\n" == MORNING  # the worker's own commit is under it
+    # only the worktree and the task branch are gone, and nothing of it reached the integration branch
+    assert not worktree.exists()
+    assert not repo.git.branch_exists(claim["branch"])
+    assert repo.git.is_clean()
+    assert "good morning" not in (repo.root / "app.py").read_text(encoding="utf-8")
+    # the developer finds the work from the task file: the branch, and the command that shows it
+    question = repo.find_task(task.id).doc.section(schema.SEC_QUESTIONS)
+    look = f"git diff {planned.track.branch}...{kept}"
+    assert f"`{kept}`" in question and look in question
+    assert "draft.py" in git(repo.root, *look.split()[1:], "--name-only")
+
+
+def test_unclaim_keeps_the_branch_of_a_worker_whose_worktree_is_gone(planned: Planned) -> None:
+    repo, task = planned.repo, planned.tasks[0]
+    claim = ops.claim(repo, task.id)
+    worktree = Path(claim["worktree"])
+    (worktree / "app.py").write_text(MORNING, encoding="utf-8")
+    commit_work(worktree)
+    git(repo.root, "worktree", "remove", "--force", str(worktree))
+
+    kept = ops.unclaim(repo, task.id, "worker lost")["kept"]
+    assert git(repo.root, "show", f"{kept}:app.py") + "\n" == MORNING
+
+
+def test_finished_work_is_kept_when_the_lead_gives_up_on_its_landing(planned: Planned) -> None:
+    repo, late = planned.repo, planned.tasks[1]
+    _race(planned)
+    with pytest.raises(MergeConflict):
+        ops.land(repo, late.id)
+    ops.land(repo, late.id, abort=True)
+
+    kept = ops.unclaim(repo, late.id, "conflicts with the intent of the other task", to=schema.AWAITING_INPUT)["kept"]
+    assert git(repo.root, "show", f"{kept}:app.py") + "\n" == EVENING
+    assert (repo.root / "app.py").read_text(encoding="utf-8") == MORNING
+
+
+def test_each_attempt_is_kept_until_the_task_lands(planned: Planned) -> None:
+    repo, task = planned.repo, planned.tasks[0]
+    for attempt, text in ((1, MORNING), (2, EVENING)):
+        claim = ops.claim(repo, task.id)
+        (Path(claim["worktree"]) / "app.py").write_text(text, encoding="utf-8")
+        to = schema.BACKLOG if attempt == 1 else schema.AWAITING_INPUT
+        assert ops.unclaim(repo, task.id, "timeout", to=to)["kept"] == repo.kept_branch(task.id, attempt)
+    assert len(repo.git.branches(repo.kept_branch(task.id))) == 2
+
+    ops.answer(repo, task.id, "allow more time")
+    repo = with_local_config(repo, "limits:\n  task_attempts: 3\n")
+    finish(planned, ops.claim(repo, task.id), "app.py", MORNING)
+    ops.land(repo, task.id)
+    assert repo.git.branches(repo.kept_branch(task.id)) == []
+
+
+def test_kept_work_goes_when_the_task_is_dropped(planned: Planned) -> None:
+    repo, task = planned.repo, planned.tasks[0]
+    claim = ops.claim(repo, task.id)
+    (Path(claim["worktree"]) / "app.py").write_text(MORNING, encoding="utf-8")
+    kept = ops.unclaim(repo, task.id, "timeout", to=schema.AWAITING_INPUT)["kept"]
+    assert repo.git.branch_exists(kept)
+
+    ops.lead_drop(repo, task.id, "not needed after all")
+    assert not repo.git.branch_exists(kept)
+
+
+def test_closing_a_track_reports_the_kept_work_that_remains(planned: Planned, capsys: pytest.CaptureFixture) -> None:
+    repo, task = planned.repo, planned.tasks[0]
+    claim = ops.claim(repo, task.id)
+    (Path(claim["worktree"]) / "app.py").write_text(MORNING, encoding="utf-8")
+    kept = ops.unclaim(repo, task.id, "timeout", to=schema.AWAITING_INPUT)["kept"]
+
+    assert cli.main(["-C", str(repo.root), "track", "close"]) == 0
+    printed = capsys.readouterr().out
+    assert kept in printed and "git branch -D" in printed
+    # closing only reports: the work exists nowhere else, so deleting it is the developer's call
+    assert repo.git.branch_exists(kept)
+    facts = ops.close_track(repo, repo.find_track(planned.track.full))
+    assert facts["kept_work"] == [{"task": task.id, "state": schema.AWAITING_INPUT, "branch": kept}]
 
 
 def test_check_reports_finished_lost_and_timed_out_workers(planned: Planned, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -441,11 +788,13 @@ def test_check_reports_finished_lost_and_timed_out_workers(planned: Planned, mon
 
 
 def test_board_pauses_after_too_many_unfinished_tasks(planned: Planned) -> None:
-    repo = planned.repo
-    (repo.mosaic / "config.local.yaml").write_text("limits:\n  pause_after_unfinished: 1\n", encoding="utf-8")
+    repo = with_local_config(planned.repo, "limits:\n  pause_after_unfinished: 1\n")
+    assert "PAUSE" not in cli._board_text(ops.status(repo, repo.find_track(planned.track.full)))
+
     ops.lead_drop(repo, planned.tasks[0].id, "not needed")
     board = ops.status(repo, repo.find_track(planned.track.full))
-    assert board["unfinished"] >= board["pause_after_unfinished"]
+    assert (board["unfinished"], board["pause_after_unfinished"]) == (1, 1)
+    assert "PAUSE: 1 tasks are dropped or awaiting input (limit 1)" in cli._board_text(board)
 
 
 # --- safety and closing -----------------------------------------------------------
@@ -480,5 +829,6 @@ def test_close_commits_the_description_and_reports_the_facts(planned: Planned) -
     facts = ops.close_track(repo, track)
     assert facts["closed_at"] and facts["baseline_commit"] == track.doc.meta["baseline_commit"]
     assert facts["counts"][schema.DROPPED] == 2
+    assert facts["kept_work"] == []
     assert repo.git.is_clean()
     assert repo.find_track(track.full).doc.meta["closed_at"]

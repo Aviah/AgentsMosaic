@@ -9,13 +9,11 @@ fails the session: any error ends it with no output.
 - ``subagent-stop``: a worker cannot finish while its task is still claimed.
 """
 
-from __future__ import annotations
-
 import json
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 
 from . import schema
 from .document import load
@@ -27,11 +25,11 @@ _AGENTS_FILE = "agents.json"
 _DEFAULT_TIMEOUT_MINUTES = 45
 
 
-def _emit(data: Dict[str, Any]) -> None:
+def _emit(data: dict[str, Any]) -> None:
     sys.stdout.write(json.dumps(data))
 
 
-def _find_run_dir(start: Path) -> Optional[Path]:
+def _find_run_dir(start: Path) -> Path | None:
     """The nearest ``.mosaic/run`` at or above a folder, without calling git."""
     for folder in (start, *start.parents):
         candidate = folder / MOSAIC_DIR / RUN_DIR
@@ -40,7 +38,7 @@ def _find_run_dir(start: Path) -> Optional[Path]:
     return None
 
 
-def _read_agents(run_dir: Path) -> Dict[str, Dict[str, Any]]:
+def _read_agents(run_dir: Path) -> dict[str, dict[str, Any]]:
     path = run_dir / _AGENTS_FILE
     if not path.is_file():
         return {}
@@ -50,11 +48,11 @@ def _read_agents(run_dir: Path) -> Dict[str, Dict[str, Any]]:
         return {}
 
 
-def _write_agents(run_dir: Path, agents: Dict[str, Dict[str, Any]]) -> None:
+def _write_agents(run_dir: Path, agents: dict[str, dict[str, Any]]) -> None:
     (run_dir / _AGENTS_FILE).write_text(json.dumps(agents), encoding="utf-8")
 
 
-def _claimed_file(worktree: Path, task_id: str) -> Optional[Path]:
+def _claimed_file(worktree: Path, task_id: str) -> Path | None:
     matches = list((worktree / MOSAIC_DIR / schema.CLAIMED).glob(f"{task_id}_*.md"))
     return matches[0] if matches else None
 
@@ -71,7 +69,7 @@ def _timeout_minutes(worktree: Path) -> int:
 # --- session start -------------------------------------------------------------
 
 
-def session_start(payload: Dict[str, Any]) -> None:
+def session_start(payload: dict[str, Any]) -> None:
     if payload.get("agent_id"):
         return
     cwd = Path(str(payload.get("cwd") or "."))
@@ -107,7 +105,7 @@ def session_start(payload: Dict[str, Any]) -> None:
 # --- inside a worker -----------------------------------------------------------
 
 
-def _worker_entry(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def _worker_entry(payload: dict[str, Any]) -> dict[str, Any] | None:
     """The task a subagent is working on, learned from the worktree paths it uses."""
     agent_id = payload.get("agent_id")
     if not agent_id:
@@ -131,7 +129,7 @@ def _worker_entry(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return _read_agents(run_dir).get(agent_id)
 
 
-def pre_tool_use(payload: Dict[str, Any]) -> None:
+def pre_tool_use(payload: dict[str, Any]) -> None:
     entry = _worker_entry(payload)
     if entry is None:
         return
@@ -165,7 +163,7 @@ def pre_tool_use(payload: Dict[str, Any]) -> None:
     )
 
 
-def subagent_stop(payload: Dict[str, Any]) -> None:
+def subagent_stop(payload: dict[str, Any]) -> None:
     agent_id = payload.get("agent_id")
     if not agent_id or payload.get("stop_hook_active"):
         return

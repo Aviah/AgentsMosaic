@@ -50,18 +50,27 @@ Repeat until there is nothing left to do.
 |---|---|
 | `finished` | Its worker ended it. Land it (step c), even if no report reached you |
 | `running`, `progressing` | Leave it |
-| `stalled` | Nothing changed since the last check. Stop that worker, then `agentsmosaic release <id> --reason "stalled"` |
-| `timeout` | Past the time limit. Stop that worker, then `agentsmosaic release <id> --reason "timeout"` |
-| `lost` | Claimed, but its worktree is gone (an earlier session died). `agentsmosaic release <id> --reason "worker lost"` |
+| `stalled` | Nothing changed since the last check. Stop that worker, then `agentsmosaic unclaim <id> --reason "stalled"` |
+| `timeout` | Past the time limit. Stop that worker, then `agentsmosaic unclaim <id> --reason "timeout"` |
+| `lost` | Claimed, but its worktree is gone (an earlier session died). `agentsmosaic unclaim <id> --reason "worker lost"` |
 
-`release` discards the partial work and decides where the task goes: back to backlog if attempts remain, otherwise
-to awaiting input with a question for the user. Never message a running worker to ask how it is doing.
+`unclaim` is the opposite of `claim`: it takes the task back and removes the worktree. It decides where the task
+goes: back to backlog if attempts remain, otherwise to awaiting input with a question for the user. Work is only
+ever deleted once it has landed, so what the worker made, committed or not, is kept on a branch that `unclaim`
+names. That branch is for the user to read or copy from; it is deleted when the task lands or is dropped. The
+next attempt starts fresh from the integration branch, not from the kept branch. Never message a running worker
+to ask how it is doing.
 
 **b. Dispatch.** Run `agentsmosaic status`, then `agentsmosaic ready`.
 
 - If the board shows `PAUSE`, or the token budget is passed: stop dispatching, let running workers finish and land
-  them, then report to the user why (tasks that ended unfinished, or landings that needed a conflict resolved,
-  which means the plan has overlapping tasks), and ask whether to continue.
+  them, then report to the user why (tasks that ended unfinished, or the budget), and ask whether to continue.
+- If the board shows `STOP`: too many landings did not go through at once. They hit a conflict, which means the
+  plan has overlapping tasks, or their commit was rejected, which means the readiness checks miss what the repo's
+  commit hooks check. Something is wrong with the track, and going on would repeat it. Stop dispatching, let
+  running workers finish and land them, and bring it to the user. Do not ask whether to simply continue: the user
+  re-plans the remaining tasks, fixes the checks, closes the track as it is, or raises
+  `limits.stop_after_troubled_landings` on purpose.
 - For each task marked `READY`, in the order listed: `agentsmosaic claim <id>`. It commits the claim, creates the
   worktree and prints the worktree path and the model and effort to run with. If it refuses, it says why; move on.
 - Spawn one `mosaic:worker` agent per claimed task, in the background, with the printed model and effort. Spawn
@@ -81,9 +90,16 @@ to awaiting input with a question for the user. Never message a running worker t
 - Land one task at a time, in the order the workers reported.
 - A worker hands over a branch that is already up to date and checked, so a landing normally just goes through.
 - If it refuses because the worker did not finish, send a new worker to the same worktree once. If that fails too,
-  `agentsmosaic release <id> --reason "..."`.
+  `agentsmosaic unclaim <id> --reason "..."`.
 - If it stops on a conflict, another task landed in the moment between this worker's last update and now. This
   is rare. You resolve it yourself: follow [conflicts.md](conflicts.md).
+- If it stops because the commit was rejected, a commit hook of the repo did not accept the work. The landing is
+  left in progress and the hook's output is printed. If the fix is plain and small (formatting, a lint remark),
+  make it in the main checkout and run `agentsmosaic land <id> --continue`. The tool tries the commit a limited
+  number of times (`limits.landing_attempts`). If the fix is not plain, or the last attempt failed: run
+  `agentsmosaic land <id> --abort`, then
+  `agentsmosaic unclaim <id> --reason "commit rejected: <what the hook said>" --to awaiting_input`, and log it.
+  The worker's finished work stays on the kept branch for the user. Never get around a hook.
 - If it refuses because git hooks or config changed, stop and show the user the changes. Do not pass
   `--accept-fingerprint` without their say-so.
 - If a landed task's notes say the plan or the intent is wrong, stop dispatching and bring it to the user.
@@ -111,6 +127,6 @@ request description, close the track, and give the summary report.
 
 ## Judgment calls go in the log
 
-The tool logs every claim, landing and release. Add a written entry whenever you decided something yourself:
+The tool logs every claim, landing and unclaim. Add a written entry whenever you decided something yourself:
 `agentsmosaic log "<what you decided and why>"`. Always log how you resolved a conflict,
 a task you held back, and a stop you made.

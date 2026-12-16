@@ -1,12 +1,75 @@
-#!/usr/bin/env python3
-"""Entry point of the agentsmosaic tool. Needs only python3 (3.9 or newer)."""
+#!/bin/sh
+# Launcher of the agentsmosaic tool.
+#
+# Runs the tool with a Python 3.14 that uv provides. Everything else the tool
+# needs ships in this plugin, so a call needs no network and writes no cache.
 
-import sys
-from pathlib import Path
+set -eu
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 
-from agentsmosaic.cli import main  # noqa: E402
+find_uv() {
+    if command -v uv >/dev/null 2>&1; then
+        command -v uv
+        return 0
+    fi
+    for candidate in "$HOME/.local/bin/uv" "$HOME/.cargo/bin/uv" /opt/homebrew/bin/uv /usr/local/bin/uv; do
+        if [ -x "$candidate" ]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
 
-if __name__ == "__main__":
-    sys.exit(main())
+needs="It needs uv (https://docs.astral.sh/uv/) and Python 3.14: run 'uv python install 3.14', then 'agentsmosaic --version'."
+
+# Sandboxed sessions cannot write to uv's default cache folder. A cache folder
+# the user set with UV_CACHE_DIR is used; otherwise uv runs without a cache.
+if [ -n "${UV_CACHE_DIR:-}" ]; then
+    cache_option=""
+else
+    cache_option="--no-cache"
+fi
+
+# --no-project, --no-config: the repo the tool works in must not affect how it runs.
+# --no-python-downloads: never fetch Python in the middle of a run; the user installs it once.
+run_tool() {
+    # shellcheck disable=SC2086  # cache_option is one flag or nothing
+    "$uv" run --quiet $cache_option --no-project --no-config --no-python-downloads --python 3.14 -- \
+        python "$root/lib/agentsmosaic_main.py" "$@"
+}
+
+python_is_missing() {
+    # shellcheck disable=SC2086
+    ! "$uv" python find $cache_option --no-config --no-python-downloads 3.14 >/dev/null 2>&1
+}
+
+# A hook call. Claude Code reads exit code 2 from a hook as "block this", and uv
+# exits with 2 when it finds no Python. The hooks themselves always exit 0 and
+# answer on stdout, so any failure here means the tool could not start. That must
+# never block the session: the hook does nothing. Only the session-start hook
+# reports it, once, with an exit code that does not block.
+if [ "${1:-}" = "hook" ]; then
+    if uv=$(find_uv) && run_tool "$@"; then
+        exit 0
+    fi
+    if [ "${2:-}" = "session-start" ]; then
+        echo "agentsmosaic: the plugin's hooks could not run. $needs" >&2
+        exit 1
+    fi
+    exit 0
+fi
+
+if ! uv=$(find_uv); then
+    echo "agentsmosaic: uv was not found. $needs" >&2
+    exit 127
+fi
+
+status=0
+run_tool "$@" || status=$?
+# The tool has its own uses for exit code 2, so check before blaming the setup.
+if [ "$status" -eq 2 ] && python_is_missing; then
+    echo "agentsmosaic: could not start. $needs" >&2
+fi
+exit "$status"

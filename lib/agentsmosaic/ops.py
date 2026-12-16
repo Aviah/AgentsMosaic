@@ -4,39 +4,45 @@ Who runs what:
 
 - the planner: ``create_task``, ``plan_done``
 - the lead, on the track's integration branch: ``setup_done``, ``claim``, ``land``,
-  ``release``, ``answer``, ``lead_drop``, ``add_log``, ``close_track``
+  ``unclaim``, ``answer``, ``lead_drop``, ``add_log``, ``close_track``
 - a worker, in its task's worktree: ``finish_done``, ``finish_await``, ``finish_drop``,
   ``create_task`` (for discovered work)
 """
 
-from __future__ import annotations
-
 import hashlib
 import json
 import re
+import shlex
 import subprocess
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any
 
-from . import SCHEMA_VERSION, fingerprint, schema
-from .config import DEFAULT_FILE_TEXT, PROJECT_FILE, LOCAL_FILE
+from . import SCHEMA_VERSION, conflicts, fingerprint, schema
+from .config import DEFAULT_FILE_TEXT, LOCAL_FILE, PROJECT_FILE
 from .document import Document, save
-from .errors import MergeConflict, MosaicError, Refused, ValidationFailed
-from .gitops import Git
+from .errors import CommitRejected, MergeConflict, MosaicError, Refused, ValidationFailed
+from .gitops import Git, GitError
 from .store import MOSAIC_DIR, RUN_DIR, Repo, TaskRef, TrackRef
 from .util import minutes_between, new_id, now, now_iso, slugify
 
 _TOKENS = re.compile(r"\btokens=(\d+)\b")
-_CONFLICT_MARK = "after a resolved conflict"
+_NOTE = "note: "  # starts every entry the lead wrote itself
+_NOTE_ENTRY = re.compile(rf"^- `[^`]+` {_NOTE}")
+# A log entry the tool wrote for a landing that did not go through at once: it landed after
+# trouble, or it was backed out. The group is the trouble. A note the lead wrote does not match.
+_TROUBLED_LANDING = re.compile(
+    r"^- `[^`]+` (?:land `[a-z0-9]+` as \w+|back out the landing of `[a-z0-9]+`) after ([^:]+):", re.MULTILINE
+)
 _LANDING_MARKER = "landing"
 
 
 # --- small shared pieces ------------------------------------------------------
 
 
-def _history_entry(state: str, **extra: Any) -> Dict[str, Any]:
-    entry: Dict[str, Any] = {"state": state, "at": now_iso()}
+def _history_entry(state: str, **extra: Any) -> dict[str, Any]:
+    entry: dict[str, Any] = {"state": state, "at": now_iso()}
     entry.update({key: value for key, value in extra.items() if value is not None})
     return entry
 
@@ -54,8 +60,7 @@ def _require_track_branch(repo: Repo, track: TrackRef) -> None:
     branch = repo.git.current_branch()
     if branch != track.branch:
         raise Refused(
-            f"this must run on the track's integration branch '{track.branch}', "
-            f"but the current branch is '{branch}'"
+            f"this must run on the track's integration branch '{track.branch}', but the current branch is '{branch}'"
         )
 
 
@@ -64,7 +69,7 @@ def _require_clean(repo: Repo) -> None:
         raise Refused("the working tree has uncommitted changes; commit or discard them first")
 
 
-def _move_task(repo: Repo, task: TaskRef, state: str, entry: Dict[str, Any]) -> TaskRef:
+def _move_task(repo: Repo, task: TaskRef, state: str, entry: dict[str, Any]) -> TaskRef:
     """Move a task file to another state folder and stamp its history. Staged, not committed."""
     if state not in schema.TRANSITIONS[task.state]:
         raise Refused(f"a task cannot go from '{task.state}' to '{state}'")
@@ -89,7 +94,7 @@ class Execution:
     clamped: bool
     demanding_ignored: bool
 
-    def as_dict(self) -> Dict[str, Any]:
+    def as_dict(self) -> dict[str, Any]:
         return dict(self.__dict__)
 
 
@@ -141,7 +146,8 @@ def init(cwd: Path, commit: bool = True) -> Repo:
 
 # --- tracks --------------------------------------------------------------------
 
-def create_track(repo: Repo, name: str, kind: str, specs_commit: Optional[str] = None) -> TrackRef:
+
+def create_track(repo: Repo, name: str, kind: str, specs_commit: str | None = None) -> TrackRef:
     """Start a track: its integration branch from the current commit, and its file."""
     repo.require_initialized()
     _require_clean(repo)
@@ -187,18 +193,16 @@ def create_track(repo: Repo, name: str, kind: str, specs_commit: Optional[str] =
     return track
 
 
-def track_branches(repo: Repo) -> List[str]:
+def track_branches(repo: Repo) -> list[str]:
     """The '<id>_<name>' of every track that has an integration branch in this repo."""
     prefix = repo.track_branch("")
-    return [name[len(prefix):] for name in repo.git.branches(prefix)]
+    return [name[len(prefix) :] for name in repo.git.branches(prefix)]
 
 
 def switch_to_track(repo: Repo, reference: str) -> str:
     """Switch the working tree to a track's integration branch, found by id, name or full form."""
     matches = [
-        full
-        for full in track_branches(repo)
-        if reference in (full, full.partition("_")[0], full.partition("_")[2])
+        full for full in track_branches(repo) if reference in (full, full.partition("_")[0], full.partition("_")[2])
     ]
     if not matches:
         raise MosaicError(f"no track branch matches '{reference}'")
@@ -209,7 +213,7 @@ def switch_to_track(repo: Repo, reference: str) -> str:
     return matches[0]
 
 
-def _check_plan(repo: Repo, track: TrackRef) -> List[str]:
+def _check_plan(repo: Repo, track: TrackRef) -> list[str]:
     """Problems in a track's plan: file format, references, dependency cycles."""
     problems = [f"{track.path.name}: {problem}" for problem in schema.validate_track(track.doc)]
     if not track.doc.section(schema.TSEC_READY):
@@ -237,7 +241,7 @@ def _check_plan(repo: Repo, track: TrackRef) -> List[str]:
     visiting: set = set()
     finished: set = set()
 
-    def visit(node: str, trail: List[str]) -> None:
+    def visit(node: str, trail: list[str]) -> None:
         if node in finished or node not in graph:
             return
         if node in visiting:
@@ -254,7 +258,7 @@ def _check_plan(repo: Repo, track: TrackRef) -> List[str]:
     return problems
 
 
-def plan_done(repo: Repo, track: TrackRef) -> Dict[str, Any]:
+def plan_done(repo: Repo, track: TrackRef) -> dict[str, Any]:
     """Validate a track's plan and commit it."""
     _require_track_branch(repo, track)
     problems = _check_plan(repo, track)
@@ -263,7 +267,7 @@ def plan_done(repo: Repo, track: TrackRef) -> Dict[str, Any]:
     tasks = repo.tasks(track=track.full)
     if not tasks:
         raise Refused("the track has no tasks yet")
-    notices: List[str] = []
+    notices: list[str] = []
     for task in tasks:
         execution = execution_for(repo, task, track)
         if execution.clamped:
@@ -290,14 +294,22 @@ def setup_done(repo: Repo, track: TrackRef) -> None:
 
 
 def add_log(repo: Repo, track: TrackRef, text: str) -> None:
-    """A written entry by the lead, for a judgment call."""
+    """A written entry by the lead, for a judgment call.
+
+    It is marked as a note and kept on one line, so that whatever the lead writes
+    cannot be taken for an entry of the tool, which the board counts.
+    """
     _require_track_branch(repo, track)
-    _log(track, text.strip())
+    _log(track, _NOTE + " ".join(text.split()))
     repo.git.add(repo.relative(track.log_path))
     repo.git.commit(f"mosaic: log ({track.full})")
 
 
 # --- tasks: creation -------------------------------------------------------------
+
+
+def _task_id_taken(repo: Repo, task_id: str) -> bool:
+    return any(next(repo.state_dir(state).glob(f"{task_id}_*.md"), None) is not None for state in schema.STATES)
 
 
 def create_task(
@@ -306,17 +318,17 @@ def create_task(
     task_type: str,
     scope: str,
     area: str,
-    track: Optional[TrackRef] = None,
+    track: TrackRef | None = None,
     depends_on: Sequence[str] = (),
     priority: str = "normal",
-    discovered_during: Optional[str] = None,
+    discovered_during: str | None = None,
     rules: Sequence[str] = (),
 ) -> TaskRef:
     """Write a new task file into backlog. Not committed: it rides with the caller's commit."""
     repo.require_initialized()
     track = track or repo.current_track()
     task_id = new_id(8)
-    while any(repo.state_dir(state).glob(f"{task_id}_*.md") for state in schema.STATES):
+    while _task_id_taken(repo, task_id):
         task_id = new_id(8)
     doc = Document(
         meta={
@@ -351,10 +363,10 @@ def create_task(
 class ReadyTask:
     task: TaskRef
     ready: bool
-    reasons: List[str]
+    reasons: list[str]
 
 
-def survey(repo: Repo, track: TrackRef) -> List[ReadyTask]:
+def survey(repo: Repo, track: TrackRef) -> list[ReadyTask]:
     """Every backlog task of a track, with whether it can be claimed now and why not."""
     states = repo.task_states()
     tasks = repo.tasks(track=track.full)
@@ -364,11 +376,11 @@ def survey(repo: Repo, track: TrackRef) -> List[ReadyTask]:
     attempts_limit = repo.config.limit("task_attempts") or 1
     parallel_limit = repo.config.limit("parallel_workers") or 1
 
-    result: List[ReadyTask] = []
+    result: list[ReadyTask] = []
     for task in tasks:
         if task.state != schema.BACKLOG:
             continue
-        reasons: List[str] = []
+        reasons: list[str] = []
         if not track.doc.meta.get("setup_done"):
             reasons.append("the track's setup step is not done")
         waiting = [d for d in (task.doc.meta.get("depends_on") or []) if states.get(d) != schema.DONE]
@@ -391,7 +403,7 @@ def survey(repo: Repo, track: TrackRef) -> List[ReadyTask]:
     return result
 
 
-def claim(repo: Repo, task_id: str, by: Optional[str] = None, allow_overlap: bool = False) -> Dict[str, Any]:
+def claim(repo: Repo, task_id: str, by: str | None = None, allow_overlap: bool = False) -> dict[str, Any]:
     """Claim a task for a worker: commit the claim, then create its worktree."""
     repo.require_initialized()
     task = repo.find_task(task_id)
@@ -437,7 +449,7 @@ def claim(repo: Repo, task_id: str, by: Optional[str] = None, allow_overlap: boo
     }
 
 
-def _run_worktree_setup(repo: Repo, worktree: Path) -> Optional[str]:
+def _run_worktree_setup(repo: Repo, worktree: Path) -> str | None:
     command = repo.config.worktree_setup
     if not command:
         return None
@@ -468,22 +480,62 @@ def _discard_worktree(repo: Repo, task_id: str) -> None:
             pass
 
 
+def _keep_work(repo: Repo, task_id: str, track: TrackRef, attempt: int) -> str | None:
+    """Put what a worker made, committed or not, on a branch of its own, before the worktree goes.
+
+    Work is deleted only once it has landed. An attempt that ends any other way
+    may still hold something worth reading or copying, so it stays on a "kept"
+    branch until the task lands or is dropped. Returns the branch, or None when
+    the worker made nothing.
+    """
+    main = Git(repo.main_root)
+    worktree = repo.worktree_path(task_id)
+    branch = repo.task_branch(task_id)
+    if not main.branch_exists(branch):
+        return None
+    tip = branch
+    inside = Git(worktree)
+    # A folder that is not the task's checkout would make git act on the repo around it.
+    if worktree.is_dir() and inside.ok("rev-parse", "--git-dir") and inside.current_branch() == branch:
+        if inside.toplevel().resolve() == worktree.resolve():
+            try:
+                tip = inside.snapshot(f"unfinished work of task {task_id}, attempt {attempt}")
+            except GitError:
+                pass  # what the worker committed is still on its branch
+    if not main.commits_ahead(track.branch, tip):
+        return None
+    kept = repo.kept_branch(task_id, attempt)
+    if main.branch_exists(kept):
+        main.delete_branch(kept)
+    main.create_branch(kept, tip)
+    return kept
+
+
+def _drop_kept_work(repo: Repo, task_id: str) -> None:
+    """Delete the kept branches of a task that has landed or was dropped."""
+    main = Git(repo.main_root)
+    for kept in main.branches(repo.kept_branch(task_id)):
+        try:
+            main.delete_branch(kept)
+        except MosaicError:
+            pass
+
+
 # --- the worker: reading the task and finishing -----------------------------------
 
 
-def brief(repo: Repo, task_id: str, plugin_root: Optional[Path] = None) -> str:
+def brief(repo: Repo, task_id: str, plugin_root: Path | None = None) -> str:
     """Everything a worker needs for one task: the task, its track's guidance, its limits."""
     task = repo.find_task(task_id)
     track = repo.find_track(task.track)
     execution = execution_for(repo, task, track)
     kind = str(track.doc.meta.get("kind"))
-    parts: List[str] = [
+    parts: list[str] = [
         f"# Task {task.id}: {task.title}",
         "",
         f"- File: `{repo.relative(task.path)}`",
         f"- Track: {track.full} ({kind})",
-        f"- Scope: {task.doc.meta.get('scope')}, type: {task.doc.meta.get('type')}, "
-        f"area: {task.doc.meta.get('area')}",
+        f"- Scope: {task.doc.meta.get('scope')}, type: {task.doc.meta.get('type')}, area: {task.doc.meta.get('area')}",
         f"- Alternatives to record: {execution.alt_min}"
         + (f" to {execution.alt_max}" if execution.alt_max != execution.alt_min else ""),
     ]
@@ -533,11 +585,11 @@ def _worker_task(repo: Repo) -> TaskRef:
     return task
 
 
-def _foreign_mosaic_changes(repo: Repo, task: TaskRef) -> List[str]:
+def _foreign_mosaic_changes(repo: Repo, task: TaskRef) -> list[str]:
     """Changes under .mosaic/ that a worker is not allowed to make."""
     own = repo.relative(task.path)
     backlog = f"{MOSAIC_DIR}/{schema.BACKLOG}/"
-    foreign: List[str] = []
+    foreign: list[str] = []
     for line in repo.git.status_lines():
         status, path = line[:2], line[3:].strip().strip('"')
         if " -> " in path:
@@ -582,10 +634,11 @@ def finish_done(repo: Repo) -> TaskRef:
         raise Refused(f"task {task.id} cannot be finished yet:\n  " + "\n  ".join(problems))
     _require_only_own_mosaic_changes(repo, task)
     _check_branch_mosaic_changes(repo, task.id, track.branch, "HEAD")
-    behind = repo.git.commits_ahead("HEAD", track.branch)
+    # Only landed work counts: the lead's bookkeeping commits change nothing but .mosaic/.
+    behind = repo.git.commits_ahead("HEAD", track.branch, excluding=MOSAIC_DIR)
     if behind:
         raise Refused(
-            f"this branch is {behind} commit(s) behind the integration branch. Commit your work, run "
+            f"this branch is {behind} landed commit(s) behind the integration branch. Commit your work, run "
             f"'git merge {track.branch}', re-run the readiness checks on the result, then run done again."
         )
     task = _move_task(repo, task, schema.DONE, _history_entry(schema.DONE))
@@ -594,7 +647,7 @@ def finish_done(repo: Repo) -> TaskRef:
     return task
 
 
-def _finish_without_code(repo: Repo, state: str, note: Optional[str]) -> TaskRef:
+def _finish_without_code(repo: Repo, state: str, note: str | None) -> TaskRef:
     """End a task as awaiting input or dropped: only task files land, code is discarded."""
     task = _worker_task(repo)
     _require_only_own_mosaic_changes(repo, task)
@@ -607,10 +660,8 @@ def _finish_without_code(repo: Repo, state: str, note: Optional[str]) -> TaskRef
     base = repo.git.merge_base(track.branch)
     backlog = repo.state_dir(schema.BACKLOG)
     at_base = set(repo.git.list_files_at(base, repo.relative(backlog)))
-    new_tasks: Dict[Path, bytes] = {
-        path: path.read_bytes()
-        for path in sorted(backlog.glob("*.md"))
-        if repo.relative(path) not in at_base
+    new_tasks: dict[Path, bytes] = {
+        path: path.read_bytes() for path in sorted(backlog.glob("*.md")) if repo.relative(path) not in at_base
     }
     doc = task.doc
     repo.git.reset_hard(base)
@@ -634,7 +685,7 @@ def finish_await(repo: Repo) -> TaskRef:
     return _finish_without_code(repo, schema.AWAITING_INPUT, None)
 
 
-def finish_drop(repo: Repo, reason: Optional[str] = None) -> TaskRef:
+def finish_drop(repo: Repo, reason: str | None = None) -> TaskRef:
     task = _worker_task(repo)
     if reason:
         task.doc.append_to_section(schema.SEC_RESULT, f"Dropped: {reason.strip()}")
@@ -647,7 +698,7 @@ def finish_drop(repo: Repo, reason: Optional[str] = None) -> TaskRef:
 # --- the lead: landing ------------------------------------------------------------
 
 
-def _ending_on_branch(repo: Repo, task_id: str, branch: str) -> Optional[str]:
+def _ending_on_branch(repo: Repo, task_id: str, branch: str) -> str | None:
     for state in schema.WORKER_ENDINGS:
         prefix = f"{MOSAIC_DIR}/{state}/{task_id}_"
         if any(path.startswith(prefix) for path in repo.git.list_files_at(branch, f"{MOSAIC_DIR}/{state}")):
@@ -659,7 +710,7 @@ def _check_branch_mosaic_changes(repo: Repo, task_id: str, base: str, tip: str) 
     """Refuse when the commits of a task branch changed task files it does not own."""
     own_prefixes = tuple(f"{MOSAIC_DIR}/{state}/{task_id}_" for state in schema.STATES)
     backlog = f"{MOSAIC_DIR}/{schema.BACKLOG}/"
-    foreign: List[str] = []
+    foreign: list[str] = []
     for fields in repo.git.changed_files(base, tip, MOSAIC_DIR):
         status, paths = fields[0], fields[1:]
         if all(path.startswith(own_prefixes) for path in paths):
@@ -674,41 +725,122 @@ def _check_branch_mosaic_changes(repo: Repo, task_id: str, base: str, tip: str) 
         )
 
 
-def _landing_in_progress(repo: Repo) -> Optional[str]:
-    path = repo.run_dir / _LANDING_MARKER
-    return path.read_text(encoding="utf-8").strip() if path.is_file() else None
+_CONFLICT = "conflict"
+_REJECTED_COMMIT = "rejected commit"
 
 
-def _set_landing(repo: Repo, task_id: Optional[str]) -> None:
-    path = repo.run_dir / _LANDING_MARKER
-    if task_id is None:
-        if path.exists():
-            path.unlink()
-    else:
+@dataclass
+class _Landing:
+    """The landing that is under way in the main checkout. Local state, kept in ``.mosaic/run/``.
+
+    Recorded from the moment a landing starts changing the working tree, so that
+    whatever stops it (a conflict, a commit that a hook rejects) it can be
+    continued or backed out.
+    """
+
+    task: str
+    attempts: int = 0  # how many times its commit was tried
+    troubles: list[str] = field(default_factory=list)  # what kept it from going through at once
+    tokens: int | None = None  # given with the first call, kept for the log entry
+
+    def add_trouble(self, trouble: str) -> None:
+        if trouble not in self.troubles:
+            self.troubles.append(trouble)
+
+    @staticmethod
+    def load(repo: Repo) -> _Landing | None:
+        path = repo.run_dir / _LANDING_MARKER
+        return _Landing(**json.loads(path.read_text(encoding="utf-8"))) if path.is_file() else None
+
+    def save(self, repo: Repo) -> None:
         repo.run_dir.mkdir(parents=True, exist_ok=True)
-        path.write_text(task_id, encoding="utf-8")
+        (repo.run_dir / _LANDING_MARKER).write_text(json.dumps(asdict(self)), encoding="utf-8")
+
+    @staticmethod
+    def clear(repo: Repo) -> None:
+        (repo.run_dir / _LANDING_MARKER).unlink(missing_ok=True)
 
 
-def _land_next(task_id: str) -> str:
+def _landing_in_progress(repo: Repo) -> str | None:
+    landing = _Landing.load(repo)
+    return landing.task if landing else None
+
+
+def _land_next(task_id: str, files: Sequence[str]) -> str:
     return (
-        f"Resolve the files, then: agentsmosaic land {task_id} --continue\n"
-        f"Or back out: agentsmosaic land {task_id} --abort"
+        f"Resolve the files, then name each one you resolved:\n"
+        f"  agentsmosaic land {task_id} --continue --resolved {shlex.join(files)}\n"
+        f"Or back out: agentsmosaic land {task_id} --abort\n"
+        "To see what each side did to each file: agentsmosaic conflict"
     )
+
+
+def conflict_report(repo: Repo) -> dict[str, Any]:
+    """The conflict of the landing in progress: each file, its kind, and what each side did to it."""
+    repo.require_initialized()
+    task_id = _landing_in_progress(repo)
+    if task_id is None:
+        raise Refused("no landing is in progress, so there is no conflict to show")
+    _require_track_branch(repo, repo.find_track(repo.find_task(task_id).track))
+    files = conflicts.report(repo, task_id)
+    return {"task": task_id, "files": [file.as_dict() for file in files], "text": conflicts.render(files)}
+
+
+_CONFLICT_MARKER = re.compile(r"^(<{7}|>{7})( |$)", re.MULTILINE)
+
+
+def _has_conflict_markers(path: Path) -> bool:
+    """Whether a file still holds git's conflict markers. A deleted file has none."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError, IsADirectoryError:
+        return False
+    return _CONFLICT_MARKER.search(text) is not None
+
+
+def _require_conflicts_resolved(repo: Repo, task_id: str, resolved: Sequence[str], allow_markers: bool) -> None:
+    """Refuse to continue a landing unless the lead named every conflicted file as resolved.
+
+    The lead resolves by editing files and runs no git, so it says which files it
+    resolved. What is in a file cannot tell: a file that one side deleted and a
+    binary file never get conflict markers, and a file may hold such lines for
+    its own reasons. Markers left in a named file are still refused, as a
+    safeguard against naming a file too early.
+    """
+    conflicted = repo.git.unmerged_files()
+    named = {Path(name).as_posix() for name in resolved}
+    not_named = [path for path in conflicted if path not in named]
+    if not_named:
+        raise MergeConflict(
+            "these conflicted files were not named as resolved", not_named, _land_next(task_id, conflicted)
+        )
+    if allow_markers:
+        return
+    with_markers = [path for path in conflicted if _has_conflict_markers(repo.root / path)]
+    if with_markers:
+        raise MergeConflict(
+            "these files still have conflict markers",
+            with_markers,
+            _land_next(task_id, conflicted) + "\nIf a file is meant to contain such lines, add --allow-markers.",
+        )
 
 
 def land(
     repo: Repo,
     task_id: str,
-    tokens: Optional[int] = None,
+    tokens: int | None = None,
     resume: bool = False,
     abort: bool = False,
     accept_fingerprint: bool = False,
-) -> Dict[str, Any]:
+    resolved: Sequence[str] = (),
+    allow_markers: bool = False,
+) -> dict[str, Any]:
     """Land a finished task on the integration branch as one commit carrying code and state.
 
     The task branch is combined into a single commit (a squash). On a conflict the
     landing is left in progress and ``MergeConflict`` is raised. Resolve the files,
-    then call again with ``resume=True``; or ``abort=True`` to back out.
+    then call again with ``resume=True`` and the files in ``resolved``; or
+    ``abort=True`` to back out.
     """
     repo.require_initialized()
     task = repo.find_task(task_id)
@@ -716,26 +848,35 @@ def land(
     _require_track_branch(repo, track)
     branch = repo.task_branch(task_id)
 
-    in_progress = _landing_in_progress(repo)
-    if abort:
-        if in_progress == task_id:
-            repo.git.discard_changes()
-            _set_landing(repo, None)
-        return {"task": task_id, "aborted": True}
-    if in_progress and not (resume and in_progress == task_id):
+    landing = _Landing.load(repo)
+    if landing and landing.task != task_id:
         raise Refused(
-            f"the landing of task {in_progress} is still in progress; finish it with "
-            f"'agentsmosaic land {in_progress} --continue' or back out with '--abort'"
+            f"the landing of task {landing.task} is still in progress; finish it with "
+            f"'agentsmosaic land {landing.task} --continue' or back out with '--abort'"
         )
+    if abort:
+        if landing is None:
+            raise Refused(f"no landing of task {task_id} is in progress, so there is nothing to back out")
+        return _back_out_of_landing(repo, track, task, landing)
 
     if resume:
-        if in_progress != task_id:
+        if landing is None:
             raise Refused(f"no landing of task {task_id} is in progress")
-        unresolved = repo.git.unmerged_files()
-        if unresolved:
-            raise MergeConflict("these files still have conflicts", unresolved, _land_next(task_id))
+        limit = _landing_attempts(repo)
+        if landing.attempts >= limit:
+            raise Refused(
+                f"the commit of this landing was tried {landing.attempts} time(s), which is the limit "
+                f"(limits.landing_attempts). Back out with 'agentsmosaic land {task_id} --abort', then hand the "
+                f'task to the developer: agentsmosaic unclaim {task_id} --reason "..." --to awaiting_input'
+            )
+        _require_conflicts_resolved(repo, task_id, resolved, allow_markers)
         repo.git.add_all()
     else:
+        if landing is not None:
+            raise Refused(
+                f"the landing of task {task_id} is already in progress; finish it with "
+                f"'agentsmosaic land {task_id} --continue' or back out with '--abort'"
+            )
         _require_clean(repo)
         if task.state != schema.CLAIMED:
             raise Refused(f"task {task_id} is in '{task.state}' on the integration branch, not claimed")
@@ -745,7 +886,7 @@ def land(
         if ending is None:
             raise Refused(
                 f"the worker of task {task_id} has not finished: its branch still has the task as claimed. "
-                "Send a worker back to it, or release the task."
+                "Send a worker back to it, or unclaim the task."
             )
         _check_branch_mosaic_changes(repo, task_id, "HEAD", branch)
         changes = fingerprint.differences(repo)
@@ -757,45 +898,128 @@ def land(
             )
         if changes:
             fingerprint.record(repo)
+        # From here the working tree changes, so the landing is on record whatever stops it.
+        landing = _Landing(task=task_id)
+        landing.save(repo)
         if not repo.git.merge_squash(branch):
-            _set_landing(repo, task_id)
+            landing.add_trouble(_CONFLICT)
+            landing.tokens = tokens
+            landing.save(repo)
+            conflicted = repo.git.unmerged_files()
             raise MergeConflict(
                 f"landing task {task_id} stopped on a conflict; the landing is left in progress",
-                repo.git.unmerged_files(),
-                _land_next(task_id),
+                conflicted,
+                _land_next(task_id, conflicted),
+                report=conflicts.render(conflicts.report(repo, task_id)),
             )
 
+    if tokens is not None:
+        landing.tokens = tokens
+    return _commit_landing(repo, track, task_id, landing)
+
+
+def _landing_attempts(repo: Repo) -> int:
+    return repo.config.limit("landing_attempts") or 2
+
+
+def _troubles_in_words(troubles: Sequence[str], landed: bool) -> str:
+    words = {_CONFLICT: "a resolved conflict" if landed else "a conflict", _REJECTED_COMMIT: "a rejected commit"}
+    return " and ".join(words[trouble] for trouble in troubles)
+
+
+def _commit_landing(repo: Repo, track: TrackRef, task_id: str, landing: _Landing) -> dict[str, Any]:
+    """Finish a landing whose changes are staged: add the notes and the log entry, and commit.
+
+    The commit can fail: the repo's commit hooks run, and one may reject it. The
+    notes and the log entry are then taken back, so that a retry writes them once
+    and the entry says what the landing went through.
+    """
     landed = repo.find_task(task_id)
     if landed.state not in schema.WORKER_ENDINGS:
         raise MosaicError(f"after landing, task {task_id} is in '{landed.state}'; expected a finished state")
+    bookkeeping = {path: path.read_bytes() if path.exists() else None for path in (track.path, track.log_path)}
     notes = landed.doc.section(schema.SEC_NOTES)
     if notes:
         track.doc.append_to_section(schema.TSEC_NOTES, f"**From task {task_id} ({landed.title}):**\n\n{notes}")
         repo.save_track(track)
-    suffix = f" tokens={tokens}" if tokens is not None else ""
-    conflict_note = f" {_CONFLICT_MARK}" if resume else ""
-    _log(track, f"land `{task_id}` as {landed.state}{conflict_note}: {landed.title}{suffix}")
+    suffix = f" tokens={landing.tokens}" if landing.tokens is not None else ""
+    after = f" after {_troubles_in_words(landing.troubles, landed=True)}" if landing.troubles else ""
+    _log(track, f"land `{task_id}` as {landed.state}{after}: {landed.title}{suffix}")
     repo.git.add(repo.relative(repo.tracks_dir))
-    repo.git.commit(f"{landed.title} [task {task_id}, {landed.state}]")
-    _set_landing(repo, None)
+    landing.attempts += 1
+    landing.save(repo)
+    try:
+        repo.git.commit(f"{landed.title} [task {task_id}, {landed.state}]")
+    except GitError as error:
+        for path, content in bookkeeping.items():
+            if content is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_bytes(content)
+        repo.git.add(repo.relative(repo.tracks_dir))
+        landing.add_trouble(_REJECTED_COMMIT)
+        landing.save(repo)
+        limit = _landing_attempts(repo)
+        retry = (
+            f"Fix what it reports, then: agentsmosaic land {task_id} --continue\n"
+            if landing.attempts < limit
+            else "That was the last attempt (limits.landing_attempts).\n"
+        )
+        raise CommitRejected(
+            f"the commit of the landing of task {task_id} was rejected (attempt {landing.attempts} of {limit}); "
+            "the landing is left in progress",
+            error.output,
+            f"{retry}Or back out: agentsmosaic land {task_id} --abort",
+        ) from error
+    _Landing.clear(repo)
     _discard_worktree(repo, task_id)
+    if landed.state in (schema.DONE, schema.DROPPED):
+        _drop_kept_work(repo, task_id)
     return {
         "task": task_id,
         "state": landed.state,
         "notes_added": bool(notes),
-        "resolved_conflict": resume,
+        "resolved_conflict": _CONFLICT in landing.troubles,
+        "attempts": landing.attempts,
         "commit": repo.git.head(),
     }
 
 
-# --- the lead: release, answer, drop ------------------------------------------------
+def _back_out_of_landing(repo: Repo, track: TrackRef, task: TaskRef, landing: _Landing) -> dict[str, Any]:
+    """Drop everything a landing in progress changed, and note in the log what stopped it.
+
+    The note is what lets the board count this landing as one that did not go
+    through. If even that commit is rejected, the note is dropped: the working
+    tree must end clean.
+    """
+    repo.git.discard_changes()
+    _Landing.clear(repo)
+    result: dict[str, Any] = {"task": task.id, "aborted": True, "logged": False}
+    if not landing.troubles:
+        return result
+    why = _troubles_in_words(landing.troubles, landed=False)
+    _log(track, f"back out the landing of `{task.id}` after {why}: {task.title}")
+    repo.git.add(repo.relative(track.log_path))
+    try:
+        repo.git.commit(f"mosaic: back out the landing of {task.id} after {why}")
+    except GitError:
+        repo.git.discard_changes()
+    else:
+        result["logged"] = True
+    return result
 
 
-def release(repo: Repo, task_id: str, reason: str, to: Optional[str] = None) -> Dict[str, Any]:
-    """Take a claimed task back from a worker that crashed, stalled or timed out.
+# --- the lead: unclaim, answer, drop ------------------------------------------------
 
-    Partial work is discarded. With attempts left the task returns to backlog;
-    otherwise it goes to awaiting input with a question for the developer.
+
+def unclaim(repo: Repo, task_id: str, reason: str, to: str | None = None) -> dict[str, Any]:
+    """Take a claimed task back: from a worker that crashed, stalled or timed out, or after a landing was given up.
+
+    The opposite of ``claim``. The worktree goes; what the worker made is kept
+    on a branch (see ``_keep_work``). With attempts left the task returns to
+    backlog; otherwise it goes to awaiting input with a question for the
+    developer. The next attempt starts fresh from the integration branch: the
+    kept branch is for reading and copying from, since it may be behind.
     """
     repo.require_initialized()
     task = repo.find_task(task_id)
@@ -808,23 +1032,33 @@ def release(repo: Repo, task_id: str, reason: str, to: Optional[str] = None) -> 
     limit = repo.config.limit("task_attempts") or 1
     target = to or (schema.BACKLOG if attempts < limit else schema.AWAITING_INPUT)
     if target not in (schema.BACKLOG, schema.AWAITING_INPUT):
-        raise MosaicError("a released task goes to backlog or awaiting_input")
+        raise MosaicError("an unclaimed task goes to backlog or awaiting_input")
+    kept = _keep_work(repo, task_id, track, attempts)
     _discard_worktree(repo, task_id)
     if target == schema.AWAITING_INPUT:
+        work = (
+            f"What the worker made is kept on the branch `{kept}`, to read or copy from. It is not landed, and it "
+            "is deleted when this task lands or is dropped. To see what the worker changed:\n\n"
+            f"    git diff {track.branch}...{kept}\n\n"
+            if kept
+            else ""
+        )
         task.doc.append_to_section(
             schema.SEC_QUESTIONS,
             f"**Could not be completed ({now_iso()}).** Attempt {attempts} of {limit} ended with: {reason}.\n\n"
+            f"{work}"
             "Decision needed: how to proceed with this task. Options:\n\n"
             "- retry with the stronger profile (add it to the track's `demanding` list)\n"
             "- allow more time (raise `limits.worker_timeout_minutes`)\n"
             "- split it into smaller tasks (back to the planner)\n"
             "- drop it",
         )
-    task = _move_task(repo, task, target, _history_entry(target, note=reason))
-    _log(track, f"release `{task_id}` to {target} (attempt {attempts} of {limit}): {reason}")
+    task = _move_task(repo, task, target, _history_entry(target, note=reason, kept=kept))
+    where = f"; work kept on `{kept}`" if kept else ""
+    _log(track, f"unclaim `{task_id}` to {target} (attempt {attempts} of {limit}): {reason}{where}")
     repo.git.add(repo.relative(track.log_path))
-    repo.git.commit(f"mosaic: release {task_id} to {target}: {reason}")
-    return {"task": task_id, "state": target, "attempts": attempts}
+    repo.git.commit(f"mosaic: unclaim {task_id} to {target}: {reason}")
+    return {"task": task_id, "state": target, "attempts": attempts, "kept": kept}
 
 
 def answer(repo: Repo, task_id: str, text: str) -> TaskRef:
@@ -862,6 +1096,7 @@ def lead_drop(repo: Repo, task_id: str, reason: str) -> TaskRef:
     _log(track, f"drop `{task_id}`: {reason.strip()}")
     repo.git.add(repo.relative(track.log_path))
     repo.git.commit(f"mosaic: drop {task_id}: {task.title}")
+    _drop_kept_work(repo, task_id)
     return task
 
 
@@ -882,16 +1117,16 @@ def _worktree_signature(worktree: Path) -> str:
     return digest.hexdigest()
 
 
-def check_workers(repo: Repo, track: TrackRef) -> List[Dict[str, Any]]:
+def check_workers(repo: Repo, track: TrackRef) -> list[dict[str, Any]]:
     """Look at each claimed task from outside: how long it has run and whether it still moves."""
     check_after = repo.config.limit("check_after_minutes") or 15
     timeout = repo.config.limit("worker_timeout_minutes") or 45
     memory_path = repo.run_dir / "checks.json"
-    memory: Dict[str, str] = {}
+    memory: dict[str, str] = {}
     if memory_path.is_file():
         memory = json.loads(memory_path.read_text(encoding="utf-8"))
     current = now()
-    report: List[Dict[str, Any]] = []
+    report: list[dict[str, Any]] = []
     for task in repo.tasks(state=schema.CLAIMED, track=track.full):
         entry = schema.last_claim(task.doc) or {}
         elapsed = minutes_between(str(entry.get("at")), current) if entry.get("at") else 0.0
@@ -927,10 +1162,10 @@ def check_workers(repo: Repo, track: TrackRef) -> List[Dict[str, Any]]:
     return report
 
 
-def status(repo: Repo, track: TrackRef) -> Dict[str, Any]:
+def status(repo: Repo, track: TrackRef) -> dict[str, Any]:
     """The board of one track."""
     tasks = repo.tasks(track=track.full)
-    by_state: Dict[str, List[Dict[str, Any]]] = {state: [] for state in schema.STATES}
+    by_state: dict[str, list[dict[str, Any]]] = {state: [] for state in schema.STATES}
     for task in tasks:
         by_state[task.state].append(
             {
@@ -945,11 +1180,13 @@ def status(repo: Repo, track: TrackRef) -> Dict[str, Any]:
     unfinished = len(by_state[schema.DROPPED]) + len(by_state[schema.AWAITING_INPUT])
     pause_limit = repo.config.limit("pause_after_unfinished") or 10
     tokens = 0
-    conflicts = 0
+    troubled: list[str] = []
     if track.log_path.is_file():
-        log_text = track.log_path.read_text(encoding="utf-8")
+        entries = track.log_path.read_text(encoding="utf-8").splitlines()
+        # Only the tool's own entries are counted, not what the lead wrote in a note.
+        log_text = "\n".join(line for line in entries if not _NOTE_ENTRY.match(line))
         tokens = sum(int(match) for match in _TOKENS.findall(log_text))
-        conflicts = log_text.count(_CONFLICT_MARK)
+        troubled = _TROUBLED_LANDING.findall(log_text)
     budget = repo.config.limit("track_tokens")
     return {
         "track": track.full,
@@ -965,8 +1202,10 @@ def status(repo: Repo, track: TrackRef) -> Dict[str, Any]:
         "waiting": {item.task.id: item.reasons for item in surveyed if not item.ready},
         "unfinished": unfinished,
         "pause_after_unfinished": pause_limit,
-        "conflicts": conflicts,
-        "pause_after_conflicts": repo.config.limit("pause_after_conflicts") or 3,
+        "troubled_landings": len(troubled),
+        "landing_conflicts": sum(_CONFLICT in trouble for trouble in troubled),
+        "rejected_commits": sum(_REJECTED_COMMIT in trouble for trouble in troubled),
+        "stop_after_troubled_landings": repo.config.limit("stop_after_troubled_landings") or 3,
         "landing_in_progress": _landing_in_progress(repo),
         "tokens": tokens,
         "token_budget": budget,
@@ -978,12 +1217,12 @@ def status(repo: Repo, track: TrackRef) -> Dict[str, Any]:
 # --- closing -----------------------------------------------------------------------
 
 
-def close_track(repo: Repo, track: TrackRef) -> Dict[str, Any]:
+def close_track(repo: Repo, track: TrackRef) -> dict[str, Any]:
     """Mark a track closed and return the facts for the closing report."""
     _require_track_branch(repo, track)
     board = status(repo, track)
     if board["counts"][schema.CLAIMED]:
-        raise Refused("tasks are still claimed; land or release them before closing the track")
+        raise Refused("tasks are still claimed; land or unclaim them before closing the track")
     track.doc.meta["closed_at"] = now_iso()
     repo.save_track(track)
     _log(track, "track closed")
@@ -995,19 +1234,34 @@ def close_track(repo: Repo, track: TrackRef) -> Dict[str, Any]:
     board["closed_at"] = track.doc.meta["closed_at"]
     board["final_commit"] = repo.git.head()
     board["pr_description_file"] = repo.relative(track.pr_path)
+    board["kept_work"] = _kept_work(repo, track)
     return board
+
+
+def _kept_work(repo: Repo, track: TrackRef) -> list[dict[str, str]]:
+    """The kept branches of the track's tasks that neither landed nor were dropped.
+
+    Closing reports them and deletes nothing: they hold work that exists nowhere
+    else, so whether it is still needed is the developer's call.
+    """
+    main = Git(repo.main_root)
+    return [
+        {"task": task.id, "state": task.state, "branch": branch}
+        for task in repo.tasks(track=track.full)
+        for branch in main.branches(repo.kept_branch(task.id))
+    ]
 
 
 # --- checks over everything ---------------------------------------------------------
 
 
-def validate_all(repo: Repo) -> List[str]:
+def validate_all(repo: Repo) -> list[str]:
     repo.require_initialized()
-    problems: List[str] = []
+    problems: list[str] = []
     _ = repo.config
     for track in repo.tracks():
         problems += [f"{repo.relative(track.path)}: {p}" for p in schema.validate_track(track.doc)]
-    ids: Dict[str, str] = {}
+    ids: dict[str, str] = {}
     for task in repo.tasks():
         location = repo.relative(task.path)
         problems += [f"{location}: {p}" for p in schema.validate_task(task.doc, task.state)]
@@ -1019,7 +1273,7 @@ def validate_all(repo: Repo) -> List[str]:
     return problems
 
 
-def export(repo: Repo) -> Dict[str, Any]:
+def export(repo: Repo) -> dict[str, Any]:
     """Everything as plain data, for loading elsewhere (for example into a database)."""
     repo.require_initialized()
     return {

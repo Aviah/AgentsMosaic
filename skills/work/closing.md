@@ -71,6 +71,9 @@ Give the user:
 - **Discovered work:** tasks created during the run, and notes added to the track.
 - **Safety:** the result of the fingerprint check.
 - **Where things are:** the integration branch's name and the path of the pull request description.
+- **Kept work:** if `track close` listed kept branches, list them with their tasks. They hold what workers made
+  for tasks that were taken back and never landed. Nothing deletes them now: the user looks, and deletes each
+  with `git branch -D <branch>` when it is no longer needed. Do not delete them yourself.
 
 ## 8. When finished
 

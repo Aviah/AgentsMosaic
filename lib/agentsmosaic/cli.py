@@ -1,15 +1,14 @@
 """The ``agentsmosaic`` command line."""
 
-from __future__ import annotations
-
 import argparse
 import json
 import sys
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any
 
 from . import __version__, fingerprint, hooks, ops, schema
-from .errors import MergeConflict, MosaicError
+from .errors import CommitRejected, MergeConflict, MosaicError
 from .store import Repo
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[2]
@@ -63,7 +62,11 @@ def _track_list(args: argparse.Namespace) -> None:
     ]
     lines = [
         f"{item['track']}  "
-        + (f"({item['kind']}, {'closed' if item['closed_at'] else 'open'})" if item["on_this_branch"] else "(on its own branch)")
+        + (
+            f"({item['kind']}, {'closed' if item['closed_at'] else 'open'})"
+            if item["on_this_branch"]
+            else "(on its own branch)"
+        )
         for item in data
     ]
     _print(args, data, "\n".join(lines) or "No tracks.")
@@ -102,7 +105,13 @@ def _track_setup_done(args: argparse.Namespace) -> None:
 def _track_close(args: argparse.Namespace) -> None:
     repo = _repo(args)
     board = ops.close_track(repo, repo.resolve_track(args.track))
-    _print(args, board, _board_text(board) + f"\nClosed. Final commit: {board['final_commit']}")
+    text = _board_text(board) + f"\nClosed. Final commit: {board['final_commit']}"
+    if board["kept_work"]:
+        text += "\nWork that did not land is still kept on these branches. Delete each with 'git branch -D' when"
+        text += " it is no longer needed:"
+        for kept in board["kept_work"]:
+            text += f"\n  {kept['branch']}  (task {kept['task']}, {kept['state']})"
+    _print(args, board, text)
 
 
 def _create(args: argparse.Namespace) -> None:
@@ -145,7 +154,7 @@ def _ready(args: argparse.Namespace) -> None:
         }
         for item in surveyed
     ]
-    lines: List[str] = []
+    lines: list[str] = []
     for item in data:
         if item["ready"]:
             execution = item["execution"]
@@ -205,25 +214,30 @@ def _land(args: argparse.Namespace) -> None:
         resume=args.resume,
         abort=args.abort,
         accept_fingerprint=args.accept_fingerprint,
+        resolved=args.resolved,
+        allow_markers=args.allow_markers,
     )
     if result.get("aborted"):
-        _print(args, result, f"Landing of {args.task} aborted; nothing was landed.")
+        _print(args, result, f"Landing of {args.task} backed out; nothing was landed.")
         return
     text = f"Landed {result['task']} as {result['state']} (commit {result['commit']})."
     if result["resolved_conflict"]:
-        text += " Log how you resolved the conflict: agentsmosaic log \"...\""
+        text += ' Log how you resolved the conflict: agentsmosaic log "..."'
     if result["notes_added"]:
         text += " Its notes were added to the track file."
     _print(args, result, text)
 
 
-def _release(args: argparse.Namespace) -> None:
-    result = ops.release(_repo(args), args.task, args.reason, to=args.to)
-    _print(
-        args,
-        result,
-        f"Released {result['task']} to {result['state']} after attempt {result['attempts']}. Partial work discarded.",
-    )
+def _conflict(args: argparse.Namespace) -> None:
+    result = ops.conflict_report(_repo(args))
+    text = result.pop("text")
+    _print(args, result, text or f"The landing of {result['task']} has no conflicted files left.")
+
+
+def _unclaim(args: argparse.Namespace) -> None:
+    result = ops.unclaim(_repo(args), args.task, args.reason, to=args.to)
+    work = f"Its work is kept on the branch {result['kept']}." if result["kept"] else "The worker had made nothing."
+    _print(args, result, f"Unclaimed {result['task']} to {result['state']} after attempt {result['attempts']}. {work}")
 
 
 def _answer(args: argparse.Namespace) -> None:
@@ -238,7 +252,7 @@ def _log(args: argparse.Namespace) -> None:
     _print(args, {"logged": True}, "Logged.")
 
 
-def _board_text(board: Dict[str, Any]) -> str:
+def _board_text(board: dict[str, Any]) -> str:
     counts = board["counts"]
     lines = [
         f"Track {board['track']} ({board['kind']}) on {board['branch']}",
@@ -258,15 +272,19 @@ def _board_text(board: Dict[str, Any]) -> str:
             f"PAUSE: {board['unfinished']} tasks are dropped or awaiting input "
             f"(limit {board['pause_after_unfinished']}). Ask the developer whether to continue."
         )
-    if board["conflicts"] >= board["pause_after_conflicts"]:
+    if board["troubled_landings"] >= board["stop_after_troubled_landings"]:
         lines.append(
-            f"PAUSE: {board['conflicts']} landings needed a conflict resolved "
-            f"(limit {board['pause_after_conflicts']}). The plan has overlapping tasks; ask the developer."
+            f"STOP: {board['troubled_landings']} landings did not go through at once "
+            f"(limit {board['stop_after_troubled_landings']}): {board['landing_conflicts']} with a conflict, "
+            f"{board['rejected_commits']} with a rejected commit. Something is wrong with the track. "
+            "Stop dispatching and bring it to the developer."
         )
     if board["landing_in_progress"]:
         lines.append(f"A landing is in progress: task {board['landing_in_progress']}.")
     if board["token_budget"] is not None:
-        lines.append(f"Tokens: {board['tokens']} of {board['token_budget']}" + (" (over budget)" if board["over_budget"] else ""))
+        lines.append(
+            f"Tokens: {board['tokens']} of {board['token_budget']}" + (" (over budget)" if board["over_budget"] else "")
+        )
     for change in board["fingerprint_changes"]:
         lines.append(f"WARNING: {change}")
     return "\n".join(lines)
@@ -386,10 +404,18 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("task")
     sub.add_argument("--tokens", type=int, help="the worker's reported token use")
     sub.add_argument("--continue", dest="resume", action="store_true", help="finish after resolving conflicts")
+    sub.add_argument(
+        "--resolved", nargs="+", default=[], metavar="FILE", help="with --continue: each conflicted file you resolved"
+    )
+    sub.add_argument(
+        "--allow-markers", action="store_true", help="with --continue: a resolved file may hold conflict-marker lines"
+    )
     sub.add_argument("--abort", action="store_true", help="back out of a conflicted landing")
     sub.add_argument("--accept-fingerprint", action="store_true")
 
-    sub = add("release", _release, "take back a claimed task; partial work is discarded")
+    add("conflict", _conflict, "show the conflict of the landing in progress: each file and what each side did")
+
+    sub = add("unclaim", _unclaim, "take back a claimed task; what the worker made is kept on a branch")
     sub.add_argument("task")
     sub.add_argument("--reason", required=True)
     sub.add_argument("--to", choices=(schema.BACKLOG, schema.AWAITING_INPUT))
@@ -415,17 +441,25 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         result = args.handler(args)
         return int(result) if isinstance(result, int) else 0
     except MergeConflict as exc:
         print(f"agentsmosaic: {exc}", file=sys.stderr)
-        for path in exc.files:
-            print(f"  conflict: {path}", file=sys.stderr)
+        if exc.report:
+            print(exc.report, file=sys.stderr)
+        else:
+            for path in exc.files:
+                print(f"  conflict: {path}", file=sys.stderr)
         if exc.next_step:
             print(exc.next_step, file=sys.stderr)
+        return exc.exit_code
+    except CommitRejected as exc:
+        print(f"agentsmosaic: {exc}", file=sys.stderr)
+        print(exc.output.strip(), file=sys.stderr)
+        print(exc.next_step, file=sys.stderr)
         return exc.exit_code
     except MosaicError as exc:
         print(f"agentsmosaic: {exc}", file=sys.stderr)

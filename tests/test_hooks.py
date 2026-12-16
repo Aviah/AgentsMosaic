@@ -1,27 +1,24 @@
 """The Claude Code hooks, fed with sample payloads."""
 
-from __future__ import annotations
-
 import io
 import json
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any
 
 import pytest
 
 from agentsmosaic import hooks, ops
 from agentsmosaic.util import now_iso
-
 from conftest import Planned
 
 
-def call(handler: Any, payload: Dict[str, Any], capsys: pytest.CaptureFixture) -> Dict[str, Any]:
+def call(handler: Any, payload: dict[str, Any], capsys: pytest.CaptureFixture) -> dict[str, Any]:
     handler(payload)
     out = capsys.readouterr().out
     return json.loads(out) if out.strip() else {}
 
 
-def worker_payload(claim: dict, agent: str = "agent-1") -> Dict[str, Any]:
+def worker_payload(claim: dict, agent: str = "agent-1") -> dict[str, Any]:
     return {
         "agent_id": agent,
         "cwd": str(Path(claim["worktree"]).parents[3]),

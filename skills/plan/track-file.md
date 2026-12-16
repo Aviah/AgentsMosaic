@@ -72,6 +72,10 @@ Write them as commands that can be run from the root of a worktree, one per line
 routine checks. If the full test suite is too slow to run for every task, say which part a worker runs; the lead
 still runs everything at close.
 
+If the repo has commit hooks (`.git/hooks`, a pre-commit configuration, or the like), include what they check.
+Every landing is a commit, so the hooks run on it. A worker that did not run their checks hands over work the
+landing cannot commit.
+
 ## Closing checks
 
 Checks that only make sense for the track as a whole, in addition to the readiness checks: a search that must find

@@ -11,6 +11,12 @@ Do these steps in order. Stop and tell the user if one fails.
 ## 1. Check the ground
 
 - Confirm this is a git repo with at least one commit (`git rev-parse --short HEAD`). If it is not, say so and stop.
+- Check that the tool can run: `agentsmosaic --version`.
+  - If it says uv was not found, tell the user to install uv (https://docs.astral.sh/uv/) and stop.
+  - If it says no Python 3.14 was found, ask the user to run `uv python install 3.14`. It downloads Python once,
+    into uv's own folder outside the repo. A sandboxed session usually cannot do that, so suggest they type it
+    with the `!` prefix, which runs it in the session as their own command. Then run `agentsmosaic --version`
+    again.
 - If the working tree has uncommitted changes, tell the user; the setup commit only includes `.mosaic/`, but a clean
   tree is needed later to start a track.
 - If `.mosaic/` already exists, say so, run `agentsmosaic validate`, report the result, and skip to step 4.
