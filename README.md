@@ -10,7 +10,11 @@ You describe what you want. A planner breaks it into small, self-contained tasks
 parallel, each in its own git worktree with only its task in context. Everything is stored as files in your repo
 and committed, so after any interruption the repo shows exactly where things stand.
 
-> Status: early. The file layout and commands may still change.
+> **Status: early, under active development.** The file layout and commands may still change. Use it only on a
+> repo you can afford to lose: a fresh clone or one with a backup.
+>
+> The plugin writes to your repo and makes commits in it. Its agents work with Claude Code's own tools, so what
+> they can reach outside the repo is set by your Claude Code permissions and sandbox, not by this plugin.
 
 ## How it works
 
@@ -45,9 +49,8 @@ A task that needs your decision goes to `awaiting_input` and does not block the 
 - [uv](https://docs.astral.sh/uv/), and Python 3.14 installed through it: `uv python install 3.14`.
   `/mosaic:setup` checks both.
 
-The tool needs nothing else: its one library, PyYAML, ships inside the plugin. Each call runs offline and writes
-nothing outside the repo. Inside a sandbox it runs uv without a cache, unless you point `UV_CACHE_DIR` at a
-writable folder.
+The tool needs nothing else: its one library, PyYAML, ships inside the plugin. Each call runs offline. It runs
+uv without a cache, unless you point `UV_CACHE_DIR` at a writable folder.
 
 ## Install
 
