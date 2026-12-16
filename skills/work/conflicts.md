@@ -61,5 +61,7 @@ refused as still having markers. Add `--allow-markers` once you are sure the rea
 
 ## When it keeps happening
 
-The board counts landings that needed a conflict resolved. At the configured limit (`limits.pause_after_conflicts`)
-it shows `PAUSE`: the plan has tasks that overlap. Stop dispatching and bring it to the user.
+A conflict at landing should be a rare race. The board counts the landings that needed one resolved, as a sign of
+the track's health. At the configured limit (`limits.stop_after_conflicts`) it shows `STOP`: the plan has tasks
+that overlap, and there is no point in going on like this. Stop dispatching and bring it to the user. The `STOP`
+stays; it is the user who re-plans, closes the track, or raises the limit.

@@ -269,10 +269,11 @@ def _board_text(board: dict[str, Any]) -> str:
             f"PAUSE: {board['unfinished']} tasks are dropped or awaiting input "
             f"(limit {board['pause_after_unfinished']}). Ask the developer whether to continue."
         )
-    if board["conflicts"] >= board["pause_after_conflicts"]:
+    if board["conflicts"] >= board["stop_after_conflicts"]:
         lines.append(
-            f"PAUSE: {board['conflicts']} landings needed a conflict resolved "
-            f"(limit {board['pause_after_conflicts']}). The plan has overlapping tasks; ask the developer."
+            f"STOP: {board['conflicts']} landings needed a conflict resolved "
+            f"(limit {board['stop_after_conflicts']}). The plan has overlapping tasks. "
+            "Stop dispatching and bring it to the developer."
         )
     if board["landing_in_progress"]:
         lines.append(f"A landing is in progress: task {board['landing_in_progress']}.")

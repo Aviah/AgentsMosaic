@@ -43,7 +43,11 @@ DEFAULTS: dict[str, Any] = {
         "task_attempts": 2,
         "track_tokens": None,
         "pause_after_unfinished": 10,
-        "pause_after_conflicts": 3,
+        # A sign that the track has a problem, not a pause to click through: a conflict at
+        # landing should be a rare race, so this many in one track means the plan has
+        # overlapping tasks. The board then says STOP, and it stays until the developer
+        # re-plans, closes the track, or raises this number on purpose.
+        "stop_after_conflicts": 3,
     },
 }
 
@@ -166,7 +170,7 @@ def validate(data: dict[str, Any]) -> list[str]:
         "worker_timeout_minutes",
         "task_attempts",
         "pause_after_unfinished",
-        "pause_after_conflicts",
+        "stop_after_conflicts",
     ):
         value = limits.get(name)
         if not (isinstance(value, int) and not isinstance(value, bool) and value >= 1):

@@ -122,8 +122,14 @@ limits:
   worker_timeout_minutes: 45
   task_attempts: 2
   pause_after_unfinished: 10
-  pause_after_conflicts: 3
+  stop_after_conflicts: 3
 ```
+
+`stop_after_conflicts` is a sign that something is wrong with the track, not a pause to click through. A conflict
+at landing should be a rare race between two workers. When this many landings in one track needed a conflict
+resolved, the plan has overlapping tasks and there is little point in going on: the board shows `STOP`, and the
+lead stops dispatching and brings it to you. Re-plan the remaining tasks, close the track as it is, or, if you
+judge the conflicts harmless, raise the number in `config.local.yaml`.
 
 The planner may recommend a different alternatives range or the `demanding` profile for a track. The configuration
 sets the limits; a recommendation outside them is cut back, with a notice.

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from agentsmosaic import fingerprint, ops, schema
+from agentsmosaic import cli, fingerprint, ops, schema
 from agentsmosaic.errors import MergeConflict, Refused, ValidationFailed
 from agentsmosaic.store import Repo
 from conftest import Planned, fill, git, record_decision, with_local_config, worker_repo
@@ -317,6 +317,24 @@ def test_a_race_at_landing_is_resolved_by_the_lead(planned: Planned) -> None:
     assert repo.git.is_clean()
     board = ops.status(repo, repo.find_track(planned.track.full))
     assert board["conflicts"] == 1 and board["landing_in_progress"] is None
+
+
+def test_the_board_says_stop_at_the_conflict_limit_and_counts_only_landings(planned: Planned) -> None:
+    repo, late = with_local_config(planned.repo, "limits:\n  stop_after_conflicts: 2\n"), planned.tasks[1]
+    _race(planned)
+    _conflict(planned)
+    (repo.root / "app.py").write_text("def greet():\n    return 'good day'\n", encoding="utf-8")
+    ops.land(repo, late.id, resume=True, resolved=["app.py"])
+    # the lead's own note uses the same words; it is not a second conflict
+    ops.add_log(
+        repo, repo.find_track(planned.track.full), f"kept both greetings after a resolved conflict in {late.id}"
+    )
+    board = ops.status(repo, repo.find_track(planned.track.full))
+    assert board["conflicts"] == 1
+    assert "STOP" not in cli._board_text(board)
+
+    board["conflicts"] = 2
+    assert "STOP: 2 landings needed a conflict resolved (limit 2)" in cli._board_text(board)
 
 
 def test_a_conflicted_file_must_be_named_as_resolved(planned: Planned) -> None:

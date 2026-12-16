@@ -60,8 +60,11 @@ to awaiting input with a question for the user. Never message a running worker t
 **b. Dispatch.** Run `agentsmosaic status`, then `agentsmosaic ready`.
 
 - If the board shows `PAUSE`, or the token budget is passed: stop dispatching, let running workers finish and land
-  them, then report to the user why (tasks that ended unfinished, or landings that needed a conflict resolved,
-  which means the plan has overlapping tasks), and ask whether to continue.
+  them, then report to the user why (tasks that ended unfinished, or the budget), and ask whether to continue.
+- If the board shows `STOP`: too many landings needed a conflict resolved, which means the plan has overlapping
+  tasks. Something is wrong with the track, and going on would repeat it. Stop dispatching, let running workers
+  finish and land them, and bring it to the user. Do not ask whether to simply continue: the user re-plans the
+  remaining tasks, closes the track as it is, or raises `limits.stop_after_conflicts` on purpose.
 - For each task marked `READY`, in the order listed: `agentsmosaic claim <id>`. It commits the claim, creates the
   worktree and prints the worktree path and the model and effort to run with. If it refuses, it says why; move on.
 - Spawn one `mosaic:worker` agent per claimed task, in the background, with the printed model and effort. Spawn

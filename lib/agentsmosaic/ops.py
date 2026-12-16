@@ -29,6 +29,8 @@ from .util import minutes_between, new_id, now, now_iso, slugify
 
 _TOKENS = re.compile(r"\btokens=(\d+)\b")
 _CONFLICT_MARK = "after a resolved conflict"
+# A landing entry that the tool wrote, as opposed to these words in a note the lead wrote.
+_CONFLICT_LANDING = re.compile(rf"^- `[^`]+` land `[a-z0-9]+` as \w+ {_CONFLICT_MARK}:", re.MULTILINE)
 _LANDING_MARKER = "landing"
 
 
@@ -1004,7 +1006,7 @@ def status(repo: Repo, track: TrackRef) -> dict[str, Any]:
     if track.log_path.is_file():
         log_text = track.log_path.read_text(encoding="utf-8")
         tokens = sum(int(match) for match in _TOKENS.findall(log_text))
-        conflicts = log_text.count(_CONFLICT_MARK)
+        conflicts = len(_CONFLICT_LANDING.findall(log_text))
     budget = repo.config.limit("track_tokens")
     return {
         "track": track.full,
@@ -1021,7 +1023,7 @@ def status(repo: Repo, track: TrackRef) -> dict[str, Any]:
         "unfinished": unfinished,
         "pause_after_unfinished": pause_limit,
         "conflicts": conflicts,
-        "pause_after_conflicts": repo.config.limit("pause_after_conflicts") or 3,
+        "stop_after_conflicts": repo.config.limit("stop_after_conflicts") or 3,
         "landing_in_progress": _landing_in_progress(repo),
         "tokens": tokens,
         "token_budget": budget,
