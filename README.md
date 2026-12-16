@@ -52,11 +52,11 @@ writable folder.
 ## Install
 
 ```
-/plugin marketplace add Aviah/agents-mosaic
+/plugin marketplace add Aviah/agentsmosaic
 /plugin install mosaic@agentsmosaic
 ```
 
-Or try it from a local copy: `claude --plugin-dir /path/to/agents-mosaic`.
+Or try it from a local copy: `claude --plugin-dir /path/to/agentsmosaic`.
 
 ## Commands
 
