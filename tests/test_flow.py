@@ -249,7 +249,8 @@ def test_done_is_refused_when_the_branch_is_behind(planned: Planned) -> None:
     commit_work(worktree)
     with pytest.raises(Refused) as caught:
         ops.finish_done(worker)
-    assert "behind" in str(caught.value)
+    # the integration branch is two commits ahead; only the landed one counts
+    assert "1 landed commit(s) behind" in str(caught.value)
 
     git(worktree, "merge", planned.track.branch, "-m", "update")
     ops.finish_done(worker)
@@ -258,6 +259,21 @@ def test_done_is_refused_when_the_branch_is_behind(planned: Planned) -> None:
     assert (repo.root / "other.py").read_text(encoding="utf-8") == "VALUE = 2\n"
     # the worker's own commits and its merge collapse into one landed commit
     assert git(repo.root, "rev-list", "--count", "--merges", "HEAD") == "0"
+
+
+def test_bookkeeping_commits_do_not_put_a_branch_behind(planned: Planned) -> None:
+    """Commits that change only ``.mosaic/`` bring a worker nothing to merge, so they do not hold it back."""
+    repo = planned.repo
+    first = ops.claim(repo, planned.tasks[0].id)
+    # After the first worker started: a claim, a note in the log, and a task that ends without code.
+    second = ops.claim(repo, planned.tasks[1].id)
+    ops.add_log(repo, repo.find_track(planned.track.full), "the second worker asked about the setup")
+    ops.finish_drop(worker_repo(second), "not needed")
+    assert ops.land(repo, planned.tasks[1].id)["state"] == schema.DROPPED
+    assert int(git(Path(first["worktree"]), "rev-list", "--count", f"HEAD..{planned.track.branch}")) == 3
+
+    finish(planned, first, "app.py", MORNING)
+    assert ops.land(repo, planned.tasks[0].id)["state"] == schema.DONE
 
 
 def test_done_is_refused_during_an_unfinished_merge(planned: Planned) -> None:
