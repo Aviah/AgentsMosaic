@@ -789,9 +789,12 @@ def test_check_reports_finished_lost_and_timed_out_workers(planned: Planned, mon
 
 def test_board_pauses_after_too_many_unfinished_tasks(planned: Planned) -> None:
     repo = with_local_config(planned.repo, "limits:\n  pause_after_unfinished: 1\n")
+    assert "PAUSE" not in cli._board_text(ops.status(repo, repo.find_track(planned.track.full)))
+
     ops.lead_drop(repo, planned.tasks[0].id, "not needed")
     board = ops.status(repo, repo.find_track(planned.track.full))
-    assert board["unfinished"] >= board["pause_after_unfinished"]
+    assert (board["unfinished"], board["pause_after_unfinished"]) == (1, 1)
+    assert "PAUSE: 1 tasks are dropped or awaiting input (limit 1)" in cli._board_text(board)
 
 
 # --- safety and closing -----------------------------------------------------------
