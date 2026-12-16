@@ -89,8 +89,13 @@ class Git:
         return self.ok("rev-parse", "--verify", "--quiet", "MERGE_HEAD")
 
     def unmerged_files(self) -> list[str]:
-        output = self.run("diff", "--name-only", "--diff-filter=U")
-        return output.splitlines() if output else []
+        """Files with an unresolved conflict, by their exact names.
+
+        ``-z`` matters: without it git quotes and escapes a name that has a
+        non-ASCII character, a quote or a tab, and the result names no file.
+        """
+        output = self.run("diff", "--name-only", "--diff-filter=U", "-z")
+        return [name for name in output.split("\0") if name]
 
     # -- reading history -----------------------------------------------------
 

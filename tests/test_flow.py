@@ -302,6 +302,28 @@ def test_a_race_at_landing_is_resolved_by_the_lead(planned: Planned) -> None:
     assert board["conflicts"] == 1 and board["landing_in_progress"] is None
 
 
+def test_a_conflict_in_a_file_with_a_non_ascii_name_is_not_taken_as_resolved(planned: Planned) -> None:
+    # git quotes such a name ("caf\303\251.py") unless asked for the exact one.
+    repo, late = planned.repo, planned.tasks[1]
+    first = ops.claim(repo, planned.tasks[0].id)
+    second = ops.claim(repo, late.id)
+    finish(planned, first, "café.py", "x = 1\n")
+    finish(planned, second, "café.py", "x = 2\n")
+    ops.land(repo, planned.tasks[0].id)
+
+    with pytest.raises(MergeConflict) as caught:
+        ops.land(repo, late.id)
+    assert caught.value.files == ["café.py"]
+    with pytest.raises(MergeConflict) as caught:
+        ops.land(repo, late.id, resume=True)
+    assert caught.value.files == ["café.py"]
+
+    (repo.root / "café.py").write_text("x = 3\n", encoding="utf-8")
+    ops.land(repo, late.id, resume=True)
+    assert (repo.root / "café.py").read_text(encoding="utf-8") == "x = 3\n"
+    assert repo.git.is_clean()
+
+
 def test_a_conflicted_landing_can_be_backed_out(planned: Planned) -> None:
     repo, late = planned.repo, planned.tasks[1]
     _race(planned)
