@@ -62,7 +62,11 @@ def _track_list(args: argparse.Namespace) -> None:
     ]
     lines = [
         f"{item['track']}  "
-        + (f"({item['kind']}, {'closed' if item['closed_at'] else 'open'})" if item["on_this_branch"] else "(on its own branch)")
+        + (
+            f"({item['kind']}, {'closed' if item['closed_at'] else 'open'})"
+            if item["on_this_branch"]
+            else "(on its own branch)"
+        )
         for item in data
     ]
     _print(args, data, "\n".join(lines) or "No tracks.")
@@ -210,7 +214,7 @@ def _land(args: argparse.Namespace) -> None:
         return
     text = f"Landed {result['task']} as {result['state']} (commit {result['commit']})."
     if result["resolved_conflict"]:
-        text += " Log how you resolved the conflict: agentsmosaic log \"...\""
+        text += ' Log how you resolved the conflict: agentsmosaic log "..."'
     if result["notes_added"]:
         text += " Its notes were added to the track file."
     _print(args, result, text)
@@ -265,7 +269,9 @@ def _board_text(board: dict[str, Any]) -> str:
     if board["landing_in_progress"]:
         lines.append(f"A landing is in progress: task {board['landing_in_progress']}.")
     if board["token_budget"] is not None:
-        lines.append(f"Tokens: {board['tokens']} of {board['token_budget']}" + (" (over budget)" if board["over_budget"] else ""))
+        lines.append(
+            f"Tokens: {board['tokens']} of {board['token_budget']}" + (" (over budget)" if board["over_budget"] else "")
+        )
     for change in board["fingerprint_changes"]:
         lines.append(f"WARNING: {change}")
     return "\n".join(lines)

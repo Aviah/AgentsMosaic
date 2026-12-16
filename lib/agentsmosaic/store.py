@@ -173,11 +173,7 @@ class Repo:
 
     def find_track(self, reference: str) -> TrackRef:
         """Find a track by id, by name, or by its full '<id>_<name>' form."""
-        matches = [
-            track
-            for track in self.tracks()
-            if reference in (track.full, track.id, track.name)
-        ]
+        matches = [track for track in self.tracks() if reference in (track.full, track.id, track.name)]
         if not matches:
             raise MosaicError(f"no track matches '{reference}' in this working tree")
         if len(matches) > 1:
@@ -194,8 +190,7 @@ class Repo:
             task = self.find_task(branch[len(TASK_BRANCH_PREFIX) :])
             return self.find_track(task.track)
         raise MosaicError(
-            f"the current branch '{branch}' does not belong to a track. "
-            "Name the track, or switch to its branch."
+            f"the current branch '{branch}' does not belong to a track. Name the track, or switch to its branch."
         )
 
     def resolve_track(self, reference: str | None) -> TrackRef:

@@ -116,9 +116,7 @@ class Config:
         entry = self.data["planner"]
         return Profile(name="planner", model=str(entry["model"]), effort=str(entry["effort"]))
 
-    def alternatives_range(
-        self, scope: str, track_range: dict[str, int] | None = None
-    ) -> tuple[int, int, bool]:
+    def alternatives_range(self, scope: str, track_range: dict[str, int] | None = None) -> tuple[int, int, bool]:
         """The (min, max) of alternatives for a task, and whether it was clamped.
 
         A track's recommendation wins over the scope default, inside the hard limits.
@@ -162,8 +160,14 @@ def validate(data: dict[str, Any]) -> list[str]:
     if not (isinstance(finished, list) and all(item in FINISH_ACTIONS for item in finished)):
         problems.append(f"'when_finished' may contain: {', '.join(FINISH_ACTIONS)}")
     limits = data.get("limits", {})
-    for name in ("parallel_workers", "check_after_minutes", "worker_timeout_minutes", "task_attempts",
-                 "pause_after_unfinished", "pause_after_conflicts"):
+    for name in (
+        "parallel_workers",
+        "check_after_minutes",
+        "worker_timeout_minutes",
+        "task_attempts",
+        "pause_after_unfinished",
+        "pause_after_conflicts",
+    ):
         value = limits.get(name)
         if not (isinstance(value, int) and not isinstance(value, bool) and value >= 1):
             problems.append(f"limits.{name} must be a whole number of 1 or more")

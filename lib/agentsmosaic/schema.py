@@ -229,9 +229,7 @@ def validate_task(task: Document, state: str | None = None) -> list[str]:
             if not _is_str(entry.get("at")):
                 problems.append(f"history entry {index + 1}: 'at' is required")
         if state and isinstance(history[-1], dict) and history[-1].get("state") != state:
-            problems.append(
-                f"the file is in '{state}' but its last history entry says '{history[-1].get('state')}'"
-            )
+            problems.append(f"the file is in '{state}' but its last history entry says '{history[-1].get('state')}'")
 
     for name in task.sections:
         if name not in TASK_SECTIONS:

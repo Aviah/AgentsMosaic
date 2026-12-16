@@ -53,8 +53,7 @@ def _require_track_branch(repo: Repo, track: TrackRef) -> None:
     branch = repo.git.current_branch()
     if branch != track.branch:
         raise Refused(
-            f"this must run on the track's integration branch '{track.branch}', "
-            f"but the current branch is '{branch}'"
+            f"this must run on the track's integration branch '{track.branch}', but the current branch is '{branch}'"
         )
 
 
@@ -140,6 +139,7 @@ def init(cwd: Path, commit: bool = True) -> Repo:
 
 # --- tracks --------------------------------------------------------------------
 
+
 def create_track(repo: Repo, name: str, kind: str, specs_commit: str | None = None) -> TrackRef:
     """Start a track: its integration branch from the current commit, and its file."""
     repo.require_initialized()
@@ -189,15 +189,13 @@ def create_track(repo: Repo, name: str, kind: str, specs_commit: str | None = No
 def track_branches(repo: Repo) -> list[str]:
     """The '<id>_<name>' of every track that has an integration branch in this repo."""
     prefix = repo.track_branch("")
-    return [name[len(prefix):] for name in repo.git.branches(prefix)]
+    return [name[len(prefix) :] for name in repo.git.branches(prefix)]
 
 
 def switch_to_track(repo: Repo, reference: str) -> str:
     """Switch the working tree to a track's integration branch, found by id, name or full form."""
     matches = [
-        full
-        for full in track_branches(repo)
-        if reference in (full, full.partition("_")[0], full.partition("_")[2])
+        full for full in track_branches(repo) if reference in (full, full.partition("_")[0], full.partition("_")[2])
     ]
     if not matches:
         raise MosaicError(f"no track branch matches '{reference}'")
@@ -300,9 +298,7 @@ def add_log(repo: Repo, track: TrackRef, text: str) -> None:
 
 
 def _task_id_taken(repo: Repo, task_id: str) -> bool:
-    return any(
-        next(repo.state_dir(state).glob(f"{task_id}_*.md"), None) is not None for state in schema.STATES
-    )
+    return any(next(repo.state_dir(state).glob(f"{task_id}_*.md"), None) is not None for state in schema.STATES)
 
 
 def create_task(
@@ -487,8 +483,7 @@ def brief(repo: Repo, task_id: str, plugin_root: Path | None = None) -> str:
         "",
         f"- File: `{repo.relative(task.path)}`",
         f"- Track: {track.full} ({kind})",
-        f"- Scope: {task.doc.meta.get('scope')}, type: {task.doc.meta.get('type')}, "
-        f"area: {task.doc.meta.get('area')}",
+        f"- Scope: {task.doc.meta.get('scope')}, type: {task.doc.meta.get('type')}, area: {task.doc.meta.get('area')}",
         f"- Alternatives to record: {execution.alt_min}"
         + (f" to {execution.alt_max}" if execution.alt_max != execution.alt_min else ""),
     ]
@@ -614,9 +609,7 @@ def _finish_without_code(repo: Repo, state: str, note: str | None) -> TaskRef:
     backlog = repo.state_dir(schema.BACKLOG)
     at_base = set(repo.git.list_files_at(base, repo.relative(backlog)))
     new_tasks: dict[Path, bytes] = {
-        path: path.read_bytes()
-        for path in sorted(backlog.glob("*.md"))
-        if repo.relative(path) not in at_base
+        path: path.read_bytes() for path in sorted(backlog.glob("*.md")) if repo.relative(path) not in at_base
     }
     doc = task.doc
     repo.git.reset_hard(base)
@@ -709,7 +702,7 @@ def _has_conflict_markers(path: Path) -> bool:
     """Whether a file still holds git's conflict markers. A deleted file has none."""
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
-    except (FileNotFoundError, IsADirectoryError):
+    except FileNotFoundError, IsADirectoryError:
         return False
     return _CONFLICT_MARKER.search(text) is not None
 

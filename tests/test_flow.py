@@ -371,9 +371,7 @@ def test_a_discovered_task_rides_with_the_worker(planned: Planned) -> None:
     repo, task = planned.repo, planned.tasks[0]
     claim = ops.claim(repo, task.id)
     worker = worker_repo(claim)
-    found = ops.create_task(
-        worker, "Fix the typo", "bug", "focused", "greeting", discovered_during=task.id
-    )
+    found = ops.create_task(worker, "Fix the typo", "bug", "focused", "greeting", discovered_during=task.id)
     fill(worker, found)
     finish(planned, claim, "app.py", "def greet():\n    return 'good morning'\n")
     ops.land(repo, task.id)

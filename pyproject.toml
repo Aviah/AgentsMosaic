@@ -10,6 +10,7 @@ dependencies = []
 [dependency-groups]
 dev = [
     "pytest>=8",
+    "ruff>=0.14",
     # Source of the copy bundled in lib/agentsmosaic/_vendor/yaml.
     "pyyaml>=6.0.2",
 ]
@@ -17,6 +18,18 @@ dev = [
 [tool.uv]
 # The tool runs from the plugin folder; it is not installed as a package.
 package = false
+
+[tool.ruff]
+target-version = "py314"
+line-length = 120
+extend-exclude = ["lib/agentsmosaic/_vendor"]
+
+[tool.ruff.lint]
+select = ["E", "F", "UP", "I", "B"]
+ignore = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["agentsmosaic", "conftest"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
