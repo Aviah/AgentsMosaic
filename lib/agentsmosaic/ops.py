@@ -1234,7 +1234,22 @@ def close_track(repo: Repo, track: TrackRef) -> dict[str, Any]:
     board["closed_at"] = track.doc.meta["closed_at"]
     board["final_commit"] = repo.git.head()
     board["pr_description_file"] = repo.relative(track.pr_path)
+    board["kept_work"] = _kept_work(repo, track)
     return board
+
+
+def _kept_work(repo: Repo, track: TrackRef) -> list[dict[str, str]]:
+    """The kept branches of the track's tasks that neither landed nor were dropped.
+
+    Closing reports them and deletes nothing: they hold work that exists nowhere
+    else, so whether it is still needed is the developer's call.
+    """
+    main = Git(repo.main_root)
+    return [
+        {"task": task.id, "state": task.state, "branch": branch}
+        for task in repo.tasks(track=track.full)
+        for branch in main.branches(repo.kept_branch(task.id))
+    ]
 
 
 # --- checks over everything ---------------------------------------------------------

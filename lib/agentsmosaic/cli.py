@@ -105,7 +105,13 @@ def _track_setup_done(args: argparse.Namespace) -> None:
 def _track_close(args: argparse.Namespace) -> None:
     repo = _repo(args)
     board = ops.close_track(repo, repo.resolve_track(args.track))
-    _print(args, board, _board_text(board) + f"\nClosed. Final commit: {board['final_commit']}")
+    text = _board_text(board) + f"\nClosed. Final commit: {board['final_commit']}"
+    if board["kept_work"]:
+        text += "\nWork that did not land is still kept on these branches. Delete each with 'git branch -D' when"
+        text += " it is no longer needed:"
+        for kept in board["kept_work"]:
+            text += f"\n  {kept['branch']}  (task {kept['task']}, {kept['state']})"
+    _print(args, board, text)
 
 
 def _create(args: argparse.Namespace) -> None:

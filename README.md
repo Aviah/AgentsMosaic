@@ -192,7 +192,8 @@ A worker's work is deleted only once it has landed. When a task is taken back in
 timed out, or the lead gave up on the landing), everything the worker made, committed or not, stays on a
 `mosaic-kept/` branch for you to read or copy from, and the task's question names it. Uncommitted work is saved
 there the way `git stash` saves it: as a commit on no working branch, without running commit hooks, because it
-is kept, not landed. The tool deletes these branches when the task lands in a later attempt or is dropped.
+is kept, not landed. The tool deletes these branches when the task lands in a later attempt or is dropped. Any that remain when the
+track is closed are listed in the closing report, and deleting them is yours: `git branch -D <branch>`.
 
 Like a developer before asking for a merge, each worker updates its branch and re-runs the checks, so a landing
 normally just goes through. If another task landed in the moment between, the lead resolves that conflict itself.

@@ -758,6 +758,21 @@ def test_kept_work_goes_when_the_task_is_dropped(planned: Planned) -> None:
     assert not repo.git.branch_exists(kept)
 
 
+def test_closing_a_track_reports_the_kept_work_that_remains(planned: Planned, capsys: pytest.CaptureFixture) -> None:
+    repo, task = planned.repo, planned.tasks[0]
+    claim = ops.claim(repo, task.id)
+    (Path(claim["worktree"]) / "app.py").write_text(MORNING, encoding="utf-8")
+    kept = ops.unclaim(repo, task.id, "timeout", to=schema.AWAITING_INPUT)["kept"]
+
+    assert cli.main(["-C", str(repo.root), "track", "close"]) == 0
+    printed = capsys.readouterr().out
+    assert kept in printed and "git branch -D" in printed
+    # closing only reports: the work exists nowhere else, so deleting it is the developer's call
+    assert repo.git.branch_exists(kept)
+    facts = ops.close_track(repo, repo.find_track(planned.track.full))
+    assert facts["kept_work"] == [{"task": task.id, "state": schema.AWAITING_INPUT, "branch": kept}]
+
+
 def test_check_reports_finished_lost_and_timed_out_workers(planned: Planned, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = planned.repo
     first = ops.claim(repo, planned.tasks[0].id)
@@ -811,5 +826,6 @@ def test_close_commits_the_description_and_reports_the_facts(planned: Planned) -
     facts = ops.close_track(repo, track)
     assert facts["closed_at"] and facts["baseline_commit"] == track.doc.meta["baseline_commit"]
     assert facts["counts"][schema.DROPPED] == 2
+    assert facts["kept_work"] == []
     assert repo.git.is_clean()
     assert repo.find_track(track.full).doc.meta["closed_at"]
