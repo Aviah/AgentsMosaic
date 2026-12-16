@@ -58,6 +58,15 @@ writable folder.
 
 Or try it from a local copy: `claude --plugin-dir /path/to/agentsmosaic`.
 
+Then check that the tool can run. In Claude Code, ask it to run:
+
+```
+agentsmosaic --version
+```
+
+It prints the version when uv and Python 3.14 are in place, and says what is missing when they are not. Until
+they are, the plugin's hooks do nothing, and each session starts with a one-line notice.
+
 ## Commands
 
 | Command | What it does |
