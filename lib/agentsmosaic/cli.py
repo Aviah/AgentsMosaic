@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__, fingerprint, hooks, ops, schema
-from .errors import MergeConflict, MosaicError
+from .errors import CommitRejected, MergeConflict, MosaicError
 from .store import Repo
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[2]
@@ -212,7 +212,7 @@ def _land(args: argparse.Namespace) -> None:
         allow_markers=args.allow_markers,
     )
     if result.get("aborted"):
-        _print(args, result, f"Landing of {args.task} aborted; nothing was landed.")
+        _print(args, result, f"Landing of {args.task} backed out; nothing was landed.")
         return
     text = f"Landed {result['task']} as {result['state']} (commit {result['commit']})."
     if result["resolved_conflict"]:
@@ -269,10 +269,11 @@ def _board_text(board: dict[str, Any]) -> str:
             f"PAUSE: {board['unfinished']} tasks are dropped or awaiting input "
             f"(limit {board['pause_after_unfinished']}). Ask the developer whether to continue."
         )
-    if board["conflicts"] >= board["stop_after_conflicts"]:
+    if board["troubled_landings"] >= board["stop_after_troubled_landings"]:
         lines.append(
-            f"STOP: {board['conflicts']} landings needed a conflict resolved "
-            f"(limit {board['stop_after_conflicts']}). The plan has overlapping tasks. "
+            f"STOP: {board['troubled_landings']} landings did not go through at once "
+            f"(limit {board['stop_after_troubled_landings']}): {board['landing_conflicts']} with a conflict, "
+            f"{board['rejected_commits']} with a rejected commit. Something is wrong with the track. "
             "Stop dispatching and bring it to the developer."
         )
     if board["landing_in_progress"]:
@@ -451,6 +452,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"  conflict: {path}", file=sys.stderr)
         if exc.next_step:
             print(exc.next_step, file=sys.stderr)
+        return exc.exit_code
+    except CommitRejected as exc:
+        print(f"agentsmosaic: {exc}", file=sys.stderr)
+        print(exc.output.strip(), file=sys.stderr)
+        print(exc.next_step, file=sys.stderr)
         return exc.exit_code
     except MosaicError as exc:
         print(f"agentsmosaic: {exc}", file=sys.stderr)

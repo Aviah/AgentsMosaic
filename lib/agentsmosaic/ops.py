@@ -15,22 +15,26 @@ import re
 import shlex
 import subprocess
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 from . import SCHEMA_VERSION, conflicts, fingerprint, schema
 from .config import DEFAULT_FILE_TEXT, LOCAL_FILE, PROJECT_FILE
 from .document import Document, save
-from .errors import MergeConflict, MosaicError, Refused, ValidationFailed
-from .gitops import Git
+from .errors import CommitRejected, MergeConflict, MosaicError, Refused, ValidationFailed
+from .gitops import Git, GitError
 from .store import MOSAIC_DIR, RUN_DIR, Repo, TaskRef, TrackRef
 from .util import minutes_between, new_id, now, now_iso, slugify
 
 _TOKENS = re.compile(r"\btokens=(\d+)\b")
-_CONFLICT_MARK = "after a resolved conflict"
-# A landing entry that the tool wrote, as opposed to these words in a note the lead wrote.
-_CONFLICT_LANDING = re.compile(rf"^- `[^`]+` land `[a-z0-9]+` as \w+ {_CONFLICT_MARK}:", re.MULTILINE)
+_NOTE = "note: "  # starts every entry the lead wrote itself
+_NOTE_ENTRY = re.compile(rf"^- `[^`]+` {_NOTE}")
+# A log entry the tool wrote for a landing that did not go through at once: it landed after
+# trouble, or it was backed out. The group is the trouble. A note the lead wrote does not match.
+_TROUBLED_LANDING = re.compile(
+    r"^- `[^`]+` (?:land `[a-z0-9]+` as \w+|back out the landing of `[a-z0-9]+`) after ([^:]+):", re.MULTILINE
+)
 _LANDING_MARKER = "landing"
 
 
@@ -290,9 +294,13 @@ def setup_done(repo: Repo, track: TrackRef) -> None:
 
 
 def add_log(repo: Repo, track: TrackRef, text: str) -> None:
-    """A written entry by the lead, for a judgment call."""
+    """A written entry by the lead, for a judgment call.
+
+    It is marked as a note and kept on one line, so that whatever the lead writes
+    cannot be taken for an entry of the tool, which the board counts.
+    """
     _require_track_branch(repo, track)
-    _log(track, text.strip())
+    _log(track, _NOTE + " ".join(text.split()))
     repo.git.add(repo.relative(track.log_path))
     repo.git.commit(f"mosaic: log ({track.full})")
 
@@ -676,19 +684,45 @@ def _check_branch_mosaic_changes(repo: Repo, task_id: str, base: str, tip: str) 
         )
 
 
-def _landing_in_progress(repo: Repo) -> str | None:
-    path = repo.run_dir / _LANDING_MARKER
-    return path.read_text(encoding="utf-8").strip() if path.is_file() else None
+_CONFLICT = "conflict"
+_REJECTED_COMMIT = "rejected commit"
 
 
-def _set_landing(repo: Repo, task_id: str | None) -> None:
-    path = repo.run_dir / _LANDING_MARKER
-    if task_id is None:
-        if path.exists():
-            path.unlink()
-    else:
+@dataclass
+class _Landing:
+    """The landing that is under way in the main checkout. Local state, kept in ``.mosaic/run/``.
+
+    Recorded from the moment a landing starts changing the working tree, so that
+    whatever stops it (a conflict, a commit that a hook rejects) it can be
+    continued or backed out.
+    """
+
+    task: str
+    attempts: int = 0  # how many times its commit was tried
+    troubles: list[str] = field(default_factory=list)  # what kept it from going through at once
+    tokens: int | None = None  # given with the first call, kept for the log entry
+
+    def add_trouble(self, trouble: str) -> None:
+        if trouble not in self.troubles:
+            self.troubles.append(trouble)
+
+    @staticmethod
+    def load(repo: Repo) -> _Landing | None:
+        path = repo.run_dir / _LANDING_MARKER
+        return _Landing(**json.loads(path.read_text(encoding="utf-8"))) if path.is_file() else None
+
+    def save(self, repo: Repo) -> None:
         repo.run_dir.mkdir(parents=True, exist_ok=True)
-        path.write_text(task_id, encoding="utf-8")
+        (repo.run_dir / _LANDING_MARKER).write_text(json.dumps(asdict(self)), encoding="utf-8")
+
+    @staticmethod
+    def clear(repo: Repo) -> None:
+        (repo.run_dir / _LANDING_MARKER).unlink(missing_ok=True)
+
+
+def _landing_in_progress(repo: Repo) -> str | None:
+    landing = _Landing.load(repo)
+    return landing.task if landing else None
 
 
 def _land_next(task_id: str, files: Sequence[str]) -> str:
@@ -773,24 +807,35 @@ def land(
     _require_track_branch(repo, track)
     branch = repo.task_branch(task_id)
 
-    in_progress = _landing_in_progress(repo)
-    if abort:
-        if in_progress == task_id:
-            repo.git.discard_changes()
-            _set_landing(repo, None)
-        return {"task": task_id, "aborted": True}
-    if in_progress and not (resume and in_progress == task_id):
+    landing = _Landing.load(repo)
+    if landing and landing.task != task_id:
         raise Refused(
-            f"the landing of task {in_progress} is still in progress; finish it with "
-            f"'agentsmosaic land {in_progress} --continue --resolved <files>' or back out with '--abort'"
+            f"the landing of task {landing.task} is still in progress; finish it with "
+            f"'agentsmosaic land {landing.task} --continue' or back out with '--abort'"
         )
+    if abort:
+        if landing is None:
+            raise Refused(f"no landing of task {task_id} is in progress, so there is nothing to back out")
+        return _back_out_of_landing(repo, track, task, landing)
 
     if resume:
-        if in_progress != task_id:
+        if landing is None:
             raise Refused(f"no landing of task {task_id} is in progress")
+        limit = _landing_attempts(repo)
+        if landing.attempts >= limit:
+            raise Refused(
+                f"the commit of this landing was tried {landing.attempts} time(s), which is the limit "
+                f"(limits.landing_attempts). Back out with 'agentsmosaic land {task_id} --abort', then hand the "
+                f'task to the developer: agentsmosaic release {task_id} --reason "..." --to awaiting_input'
+            )
         _require_conflicts_resolved(repo, task_id, resolved, allow_markers)
         repo.git.add_all()
     else:
+        if landing is not None:
+            raise Refused(
+                f"the landing of task {task_id} is already in progress; finish it with "
+                f"'agentsmosaic land {task_id} --continue' or back out with '--abort'"
+            )
         _require_clean(repo)
         if task.state != schema.CLAIMED:
             raise Refused(f"task {task_id} is in '{task.state}' on the integration branch, not claimed")
@@ -812,8 +857,13 @@ def land(
             )
         if changes:
             fingerprint.record(repo)
+        # From here the working tree changes, so the landing is on record whatever stops it.
+        landing = _Landing(task=task_id)
+        landing.save(repo)
         if not repo.git.merge_squash(branch):
-            _set_landing(repo, task_id)
+            landing.add_trouble(_CONFLICT)
+            landing.tokens = tokens
+            landing.save(repo)
             conflicted = repo.git.unmerged_files()
             raise MergeConflict(
                 f"landing task {task_id} stopped on a conflict; the landing is left in progress",
@@ -822,27 +872,98 @@ def land(
                 report=conflicts.render(conflicts.report(repo, task_id)),
             )
 
+    if tokens is not None:
+        landing.tokens = tokens
+    return _commit_landing(repo, track, task_id, landing)
+
+
+def _landing_attempts(repo: Repo) -> int:
+    return repo.config.limit("landing_attempts") or 2
+
+
+def _troubles_in_words(troubles: Sequence[str], landed: bool) -> str:
+    words = {_CONFLICT: "a resolved conflict" if landed else "a conflict", _REJECTED_COMMIT: "a rejected commit"}
+    return " and ".join(words[trouble] for trouble in troubles)
+
+
+def _commit_landing(repo: Repo, track: TrackRef, task_id: str, landing: _Landing) -> dict[str, Any]:
+    """Finish a landing whose changes are staged: add the notes and the log entry, and commit.
+
+    The commit can fail: the repo's commit hooks run, and one may reject it. The
+    notes and the log entry are then taken back, so that a retry writes them once
+    and the entry says what the landing went through.
+    """
     landed = repo.find_task(task_id)
     if landed.state not in schema.WORKER_ENDINGS:
         raise MosaicError(f"after landing, task {task_id} is in '{landed.state}'; expected a finished state")
+    bookkeeping = {path: path.read_bytes() if path.exists() else None for path in (track.path, track.log_path)}
     notes = landed.doc.section(schema.SEC_NOTES)
     if notes:
         track.doc.append_to_section(schema.TSEC_NOTES, f"**From task {task_id} ({landed.title}):**\n\n{notes}")
         repo.save_track(track)
-    suffix = f" tokens={tokens}" if tokens is not None else ""
-    conflict_note = f" {_CONFLICT_MARK}" if resume else ""
-    _log(track, f"land `{task_id}` as {landed.state}{conflict_note}: {landed.title}{suffix}")
+    suffix = f" tokens={landing.tokens}" if landing.tokens is not None else ""
+    after = f" after {_troubles_in_words(landing.troubles, landed=True)}" if landing.troubles else ""
+    _log(track, f"land `{task_id}` as {landed.state}{after}: {landed.title}{suffix}")
     repo.git.add(repo.relative(repo.tracks_dir))
-    repo.git.commit(f"{landed.title} [task {task_id}, {landed.state}]")
-    _set_landing(repo, None)
+    landing.attempts += 1
+    landing.save(repo)
+    try:
+        repo.git.commit(f"{landed.title} [task {task_id}, {landed.state}]")
+    except GitError as error:
+        for path, content in bookkeeping.items():
+            if content is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_bytes(content)
+        repo.git.add(repo.relative(repo.tracks_dir))
+        landing.add_trouble(_REJECTED_COMMIT)
+        landing.save(repo)
+        limit = _landing_attempts(repo)
+        retry = (
+            f"Fix what it reports, then: agentsmosaic land {task_id} --continue\n"
+            if landing.attempts < limit
+            else "That was the last attempt (limits.landing_attempts).\n"
+        )
+        raise CommitRejected(
+            f"the commit of the landing of task {task_id} was rejected (attempt {landing.attempts} of {limit}); "
+            "the landing is left in progress",
+            error.output,
+            f"{retry}Or back out: agentsmosaic land {task_id} --abort",
+        ) from error
+    _Landing.clear(repo)
     _discard_worktree(repo, task_id)
     return {
         "task": task_id,
         "state": landed.state,
         "notes_added": bool(notes),
-        "resolved_conflict": resume,
+        "resolved_conflict": _CONFLICT in landing.troubles,
+        "attempts": landing.attempts,
         "commit": repo.git.head(),
     }
+
+
+def _back_out_of_landing(repo: Repo, track: TrackRef, task: TaskRef, landing: _Landing) -> dict[str, Any]:
+    """Drop everything a landing in progress changed, and note in the log what stopped it.
+
+    The note is what lets the board count this landing as one that did not go
+    through. If even that commit is rejected, the note is dropped: the working
+    tree must end clean.
+    """
+    repo.git.discard_changes()
+    _Landing.clear(repo)
+    result: dict[str, Any] = {"task": task.id, "aborted": True, "logged": False}
+    if not landing.troubles:
+        return result
+    why = _troubles_in_words(landing.troubles, landed=False)
+    _log(track, f"back out the landing of `{task.id}` after {why}: {task.title}")
+    repo.git.add(repo.relative(track.log_path))
+    try:
+        repo.git.commit(f"mosaic: back out the landing of {task.id} after {why}")
+    except GitError:
+        repo.git.discard_changes()
+    else:
+        result["logged"] = True
+    return result
 
 
 # --- the lead: release, answer, drop ------------------------------------------------
@@ -1002,11 +1123,13 @@ def status(repo: Repo, track: TrackRef) -> dict[str, Any]:
     unfinished = len(by_state[schema.DROPPED]) + len(by_state[schema.AWAITING_INPUT])
     pause_limit = repo.config.limit("pause_after_unfinished") or 10
     tokens = 0
-    conflicts = 0
+    troubled: list[str] = []
     if track.log_path.is_file():
-        log_text = track.log_path.read_text(encoding="utf-8")
+        entries = track.log_path.read_text(encoding="utf-8").splitlines()
+        # Only the tool's own entries are counted, not what the lead wrote in a note.
+        log_text = "\n".join(line for line in entries if not _NOTE_ENTRY.match(line))
         tokens = sum(int(match) for match in _TOKENS.findall(log_text))
-        conflicts = len(_CONFLICT_LANDING.findall(log_text))
+        troubled = _TROUBLED_LANDING.findall(log_text)
     budget = repo.config.limit("track_tokens")
     return {
         "track": track.full,
@@ -1022,8 +1145,10 @@ def status(repo: Repo, track: TrackRef) -> dict[str, Any]:
         "waiting": {item.task.id: item.reasons for item in surveyed if not item.ready},
         "unfinished": unfinished,
         "pause_after_unfinished": pause_limit,
-        "conflicts": conflicts,
-        "stop_after_conflicts": repo.config.limit("stop_after_conflicts") or 3,
+        "troubled_landings": len(troubled),
+        "landing_conflicts": sum(_CONFLICT in trouble for trouble in troubled),
+        "rejected_commits": sum(_REJECTED_COMMIT in trouble for trouble in troubled),
+        "stop_after_troubled_landings": repo.config.limit("stop_after_troubled_landings") or 3,
         "landing_in_progress": _landing_in_progress(repo),
         "tokens": tokens,
         "token_budget": budget,

@@ -6,8 +6,8 @@ from pathlib import Path
 import pytest
 
 from agentsmosaic import cli, fingerprint, ops, schema
-from agentsmosaic.errors import MergeConflict, Refused, ValidationFailed
-from agentsmosaic.store import Repo
+from agentsmosaic.errors import CommitRejected, MergeConflict, Refused, ValidationFailed
+from agentsmosaic.store import Repo, TaskRef
 from conftest import Planned, fill, git, record_decision, with_local_config, worker_repo
 
 
@@ -316,25 +316,114 @@ def test_a_race_at_landing_is_resolved_by_the_lead(planned: Planned) -> None:
     assert repo.find_task(late.id).state == schema.DONE
     assert repo.git.is_clean()
     board = ops.status(repo, repo.find_track(planned.track.full))
-    assert board["conflicts"] == 1 and board["landing_in_progress"] is None
+    assert board["landing_conflicts"] == 1 and board["landing_in_progress"] is None
 
 
-def test_the_board_says_stop_at_the_conflict_limit_and_counts_only_landings(planned: Planned) -> None:
-    repo, late = with_local_config(planned.repo, "limits:\n  stop_after_conflicts: 2\n"), planned.tasks[1]
+def test_the_board_says_stop_at_the_limit_and_counts_only_landings(planned: Planned) -> None:
+    repo, late = with_local_config(planned.repo, "limits:\n  stop_after_troubled_landings: 2\n"), planned.tasks[1]
     _race(planned)
     _conflict(planned)
     (repo.root / "app.py").write_text("def greet():\n    return 'good day'\n", encoding="utf-8")
     ops.land(repo, late.id, resume=True, resolved=["app.py"])
-    # the lead's own note uses the same words; it is not a second conflict
+    # the lead's own note uses the same words; it is not a second troubled landing
     ops.add_log(
-        repo, repo.find_track(planned.track.full), f"kept both greetings after a resolved conflict in {late.id}"
+        repo, repo.find_track(planned.track.full), f"land `{late.id}` as done after a resolved conflict: kept both"
     )
     board = ops.status(repo, repo.find_track(planned.track.full))
-    assert board["conflicts"] == 1
+    assert board["troubled_landings"] == 1
     assert "STOP" not in cli._board_text(board)
 
-    board["conflicts"] = 2
-    assert "STOP: 2 landings needed a conflict resolved (limit 2)" in cli._board_text(board)
+    board.update(troubled_landings=2, rejected_commits=1)
+    text = cli._board_text(board)
+    assert "STOP: 2 landings did not go through at once (limit 2): 1 with a conflict, 1 with a rejected commit" in text
+
+
+# --- a commit that the repo's hook rejects ----------------------------------------
+
+
+def reject_commits(repo: Repo) -> Path:
+    """Give the repo a commit hook that rejects every commit while the returned flag file exists."""
+    flag = repo.root.parent / "reject-commits"
+    hook = repo.git.common_dir() / "hooks" / "pre-commit"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text(f'#!/bin/sh\nif [ -f "{flag}" ]; then echo "hook: bad format" >&2; exit 1; fi\n', encoding="utf-8")
+    hook.chmod(0o755)
+    fingerprint.record(repo)  # the hook is the developer's own, not something that crept in
+    flag.touch()
+    return flag
+
+
+def _finished_task(planned: Planned) -> TaskRef:
+    """One task, finished by its worker with a note for the track, ready to land."""
+    task = planned.tasks[0]
+    claim = ops.claim(planned.repo, task.id)
+    worker = worker_repo(claim)
+    current = worker.current_task()
+    current.doc.set_section(schema.SEC_NOTES, "The formatter lives in app.py.")
+    worker.save_task(current)
+    finish(planned, claim, "app.py", MORNING)
+    return task
+
+
+def test_a_landing_whose_commit_is_rejected_can_be_continued(planned: Planned) -> None:
+    repo, task = planned.repo, _finished_task(planned)
+    flag = reject_commits(repo)
+    with pytest.raises(CommitRejected) as caught:
+        ops.land(repo, task.id, tokens=100)
+    assert "hook: bad format" in caught.value.output and "--continue" in caught.value.next_step
+    track = repo.find_track(planned.track.full)
+    assert ops.status(repo, track)["landing_in_progress"] == task.id
+    with pytest.raises(Refused):
+        ops.land(repo, task.id)  # it is under way; it is continued or backed out, not started again
+
+    flag.unlink()  # the lead fixed what the hook reported
+    result = ops.land(repo, task.id, resume=True)
+    assert result["attempts"] == 2 and not result["resolved_conflict"]
+    assert repo.find_task(task.id).state == schema.DONE and repo.git.is_clean()
+    # the notes and the log entry were written once, and the entry says what happened
+    track = repo.find_track(planned.track.full)
+    assert track.doc.section(schema.TSEC_NOTES).count("The formatter lives in app.py.") == 1
+    entries = [line for line in track.log_path.read_text(encoding="utf-8").splitlines() if f"land `{task.id}`" in line]
+    assert len(entries) == 1 and "as done after a rejected commit:" in entries[0]
+    board = ops.status(repo, track)
+    assert board["tokens"] == 100
+    assert (board["troubled_landings"], board["rejected_commits"], board["landing_conflicts"]) == (1, 1, 0)
+
+
+def test_the_commit_of_a_landing_is_tried_a_limited_number_of_times(planned: Planned) -> None:
+    repo, task = planned.repo, _finished_task(planned)
+    flag = reject_commits(repo)
+    with pytest.raises(CommitRejected):
+        ops.land(repo, task.id)
+    with pytest.raises(CommitRejected) as caught:
+        ops.land(repo, task.id, resume=True)
+    assert "last attempt" in caught.value.next_step
+    with pytest.raises(Refused) as refused:
+        ops.land(repo, task.id, resume=True)
+    assert "landing_attempts" in str(refused.value)
+
+    flag.unlink()
+    assert ops.land(repo, task.id, abort=True)["logged"]
+    assert repo.git.is_clean() and repo.find_task(task.id).state == schema.CLAIMED
+    board = ops.status(repo, repo.find_track(planned.track.full))
+    assert board["landing_in_progress"] is None
+    assert (board["troubled_landings"], board["rejected_commits"]) == (1, 1)
+
+
+def test_backing_out_leaves_a_clean_tree_even_when_its_own_commit_is_rejected(planned: Planned) -> None:
+    repo, task = planned.repo, _finished_task(planned)
+    reject_commits(repo)
+    head = repo.git.head()
+    with pytest.raises(CommitRejected):
+        ops.land(repo, task.id)
+    assert not ops.land(repo, task.id, abort=True)["logged"]
+    assert repo.git.is_clean() and repo.git.head() == head
+    assert ops.status(repo, repo.find_track(planned.track.full))["landing_in_progress"] is None
+
+
+def test_there_is_nothing_to_back_out_without_a_landing_in_progress(planned: Planned) -> None:
+    with pytest.raises(Refused):
+        ops.land(planned.repo, planned.tasks[0].id, abort=True)
 
 
 def test_a_conflicted_file_must_be_named_as_resolved(planned: Planned) -> None:
@@ -452,13 +541,15 @@ def test_there_is_no_conflict_report_without_a_landing_in_progress(planned: Plan
 def test_a_conflicted_landing_can_be_backed_out(planned: Planned) -> None:
     repo, late = planned.repo, planned.tasks[1]
     _race(planned)
-    head = repo.git.head()
     with pytest.raises(MergeConflict):
         ops.land(repo, late.id)
-    ops.land(repo, late.id, abort=True)
-    assert repo.git.is_clean() and repo.git.head() == head
+    assert ops.land(repo, late.id, abort=True)["logged"]
+    assert repo.git.is_clean()
     assert repo.find_task(late.id).state == schema.CLAIMED
     assert "good morning" in (repo.root / "app.py").read_text(encoding="utf-8")
+    # a landing that was backed out did not go through either; the board counts it
+    board = ops.status(repo, repo.find_track(planned.track.full))
+    assert (board["troubled_landings"], board["landing_conflicts"]) == (1, 1)
 
 
 # --- the other endings ------------------------------------------------------------

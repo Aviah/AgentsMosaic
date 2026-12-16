@@ -25,6 +25,20 @@ class MergeConflict(MosaicError):
         self.report = report  # what each side did to each file, when it is known
 
 
+class CommitRejected(MosaicError):
+    """The commit of a landing failed, usually because a commit hook of the repo rejected it.
+
+    The landing is left in progress, so it can be continued or backed out.
+    """
+
+    exit_code = 5
+
+    def __init__(self, message: str, output: str, next_step: str = "") -> None:
+        super().__init__(message)
+        self.output = output  # what git and the hook printed
+        self.next_step = next_step
+
+
 class ValidationFailed(MosaicError):
     """One or more files do not follow the format."""
 

@@ -61,7 +61,8 @@ refused as still having markers. Add `--allow-markers` once you are sure the rea
 
 ## When it keeps happening
 
-A conflict at landing should be a rare race. The board counts the landings that needed one resolved, as a sign of
-the track's health. At the configured limit (`limits.stop_after_conflicts`) it shows `STOP`: the plan has tasks
+A conflict at landing should be a rare race. The board counts the landings that did not go through at once, as a
+sign of the track's health: those that hit a conflict, resolved or backed out, and those whose commit was
+rejected. At the configured limit (`limits.stop_after_troubled_landings`) it shows `STOP`: the plan has tasks
 that overlap, and there is no point in going on like this. Stop dispatching and bring it to the user. The `STOP`
 stays; it is the user who re-plans, closes the track, or raises the limit.

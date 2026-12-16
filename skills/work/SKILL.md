@@ -61,10 +61,12 @@ to awaiting input with a question for the user. Never message a running worker t
 
 - If the board shows `PAUSE`, or the token budget is passed: stop dispatching, let running workers finish and land
   them, then report to the user why (tasks that ended unfinished, or the budget), and ask whether to continue.
-- If the board shows `STOP`: too many landings needed a conflict resolved, which means the plan has overlapping
-  tasks. Something is wrong with the track, and going on would repeat it. Stop dispatching, let running workers
-  finish and land them, and bring it to the user. Do not ask whether to simply continue: the user re-plans the
-  remaining tasks, closes the track as it is, or raises `limits.stop_after_conflicts` on purpose.
+- If the board shows `STOP`: too many landings did not go through at once. They hit a conflict, which means the
+  plan has overlapping tasks, or their commit was rejected, which means the readiness checks miss what the repo's
+  commit hooks check. Something is wrong with the track, and going on would repeat it. Stop dispatching, let
+  running workers finish and land them, and bring it to the user. Do not ask whether to simply continue: the user
+  re-plans the remaining tasks, fixes the checks, closes the track as it is, or raises
+  `limits.stop_after_troubled_landings` on purpose.
 - For each task marked `READY`, in the order listed: `agentsmosaic claim <id>`. It commits the claim, creates the
   worktree and prints the worktree path and the model and effort to run with. If it refuses, it says why; move on.
 - Spawn one `mosaic:worker` agent per claimed task, in the background, with the printed model and effort. Spawn
@@ -87,6 +89,13 @@ to awaiting input with a question for the user. Never message a running worker t
   `agentsmosaic release <id> --reason "..."`.
 - If it stops on a conflict, another task landed in the moment between this worker's last update and now. This
   is rare. You resolve it yourself: follow [conflicts.md](conflicts.md).
+- If it stops because the commit was rejected, a commit hook of the repo did not accept the work. The landing is
+  left in progress and the hook's output is printed. If the fix is plain and small (formatting, a lint remark),
+  make it in the main checkout and run `agentsmosaic land <id> --continue`. The tool tries the commit a limited
+  number of times (`limits.landing_attempts`). If the fix is not plain, or the last attempt failed: run
+  `agentsmosaic land <id> --abort`, then
+  `agentsmosaic release <id> --reason "commit rejected: <what the hook said>" --to awaiting_input`, and log it.
+  Never get around a hook.
 - If it refuses because git hooks or config changed, stop and show the user the changes. Do not pass
   `--accept-fingerprint` without their say-so.
 - If a landed task's notes say the plan or the intent is wrong, stop dispatching and bring it to the user.

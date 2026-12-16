@@ -122,14 +122,20 @@ limits:
   worker_timeout_minutes: 45
   task_attempts: 2
   pause_after_unfinished: 10
-  stop_after_conflicts: 3
+  landing_attempts: 2
+  stop_after_troubled_landings: 3
 ```
 
-`stop_after_conflicts` is a sign that something is wrong with the track, not a pause to click through. A conflict
-at landing should be a rare race between two workers. When this many landings in one track needed a conflict
-resolved, the plan has overlapping tasks and there is little point in going on: the board shows `STOP`, and the
-lead stops dispatching and brings it to you. Re-plan the remaining tasks, close the track as it is, or, if you
-judge the conflicts harmless, raise the number in `config.local.yaml`.
+`stop_after_troubled_landings` is a sign that something is wrong with the track, not a pause to click through.
+A landing should go through at once. Two things can get in its way: a conflict, which should be a rare race
+between two workers, and a commit that one of your repo's commit hooks rejects, which means a worker handed over
+work the hooks do not accept. When this many landings in one track ran into either, the plan has overlapping
+tasks or the track's readiness checks miss what your hooks check, and there is little point in going on: the
+board shows `STOP`, and the lead stops dispatching and brings it to you. Re-plan the remaining tasks, fix the
+checks, close the track as it is, or, if you judge it harmless, raise the number in `config.local.yaml`.
+
+`landing_attempts` is how many times the commit of one landing is tried. After a rejected commit the lead may fix
+something small and continue; at the limit it backs out and hands the task to you.
 
 The planner may recommend a different alternatives range or the `demanding` profile for a track. The configuration
 sets the limits; a recommendation outside them is cut back, with a notice.
@@ -143,7 +149,7 @@ All of it is local. Nothing pushes, pulls or fetches, and commit hooks are never
 | The tool, for the lead | Start a track | a new branch `mosaic/<track>`, one commit |
 | | Claim a task | one commit, a new branch `mosaic-task/<task>`, a new worktree under `.mosaic/run/worktrees/` |
 | | Land a task | one commit on the integration branch (a squash of the task branch); the worktree and task branch are removed |
-| | Release, answer, drop, close | one commit each |
+| | Release, answer, drop, close, back out of a landing | one commit each |
 | A worker, in its own worktree only | Commit its work | `git add`, `git commit` |
 | | Bring its branch up to date before finishing | `git merge` of the integration branch |
 
