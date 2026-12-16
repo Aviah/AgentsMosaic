@@ -25,8 +25,28 @@ it. Never undo landed work to make the incoming change fit.
 3. Edit the files so the landed change is intact and the incoming change is applied on top of it. Remove the
    markers.
 4. Run the track's readiness checks (`agentsmosaic track show`, section `## Readiness checks`) on the result.
-5. Run `agentsmosaic land <id> --continue`.
+5. Run `agentsmosaic land <id> --continue --resolved <files>`, naming every conflicted file you resolved. The
+   tool does the git work; you run no git. It refuses if a conflicted file is not named, or if a named file still
+   has markers.
 6. Log it: `agentsmosaic log "conflict between <id> and <other id> in <files>: <how you resolved it>"`.
+
+You get one attempt. If it does not work out, back out as described below.
+
+### Conflicts with no markers
+
+Some conflicted files have no markers in them. Nothing in the file shows the conflict, so decide what the file
+should be before you name it as resolved:
+
+- **One task deleted the file and the other changed it.** The file is there, in the changed version. If the
+  landed task deleted it, it normally stays deleted: delete the file. If the landed task changed it and the
+  incoming task deleted it, the landed change normally stays: keep the file. If that defeats the incoming task,
+  the two tasks want different things; see below.
+- **A binary file** (an image, for example). The landed version is in place and the incoming one is not in the
+  folder. If the landed version is right, name the file as resolved. If the incoming task's version is needed,
+  do not resolve it; back out as described below.
+
+A file that is meant to contain lines starting with `<<<<<<<` or `>>>>>>>` (a document about git, test data) is
+refused as still having markers. Add `--allow-markers` once you are sure the real markers are gone.
 
 ## When you should not resolve it
 

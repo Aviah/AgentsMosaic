@@ -12,6 +12,7 @@ Who runs what:
 import hashlib
 import json
 import re
+import shlex
 import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -688,9 +689,10 @@ def _set_landing(repo: Repo, task_id: str | None) -> None:
         path.write_text(task_id, encoding="utf-8")
 
 
-def _land_next(task_id: str) -> str:
+def _land_next(task_id: str, files: Sequence[str]) -> str:
     return (
-        f"Resolve the files, then: agentsmosaic land {task_id} --continue\n"
+        f"Resolve the files, then name each one you resolved:\n"
+        f"  agentsmosaic land {task_id} --continue --resolved {shlex.join(files)}\n"
         f"Or back out: agentsmosaic land {task_id} --abort"
     )
 
@@ -707,6 +709,33 @@ def _has_conflict_markers(path: Path) -> bool:
     return _CONFLICT_MARKER.search(text) is not None
 
 
+def _require_conflicts_resolved(repo: Repo, task_id: str, resolved: Sequence[str], allow_markers: bool) -> None:
+    """Refuse to continue a landing unless the lead named every conflicted file as resolved.
+
+    The lead resolves by editing files and runs no git, so it says which files it
+    resolved. What is in a file cannot tell: a file that one side deleted and a
+    binary file never get conflict markers, and a file may hold such lines for
+    its own reasons. Markers left in a named file are still refused, as a
+    safeguard against naming a file too early.
+    """
+    conflicted = repo.git.unmerged_files()
+    named = {Path(name).as_posix() for name in resolved}
+    not_named = [path for path in conflicted if path not in named]
+    if not_named:
+        raise MergeConflict(
+            "these conflicted files were not named as resolved", not_named, _land_next(task_id, conflicted)
+        )
+    if allow_markers:
+        return
+    with_markers = [path for path in conflicted if _has_conflict_markers(repo.root / path)]
+    if with_markers:
+        raise MergeConflict(
+            "these files still have conflict markers",
+            with_markers,
+            _land_next(task_id, conflicted) + "\nIf a file is meant to contain such lines, add --allow-markers.",
+        )
+
+
 def land(
     repo: Repo,
     task_id: str,
@@ -714,12 +743,15 @@ def land(
     resume: bool = False,
     abort: bool = False,
     accept_fingerprint: bool = False,
+    resolved: Sequence[str] = (),
+    allow_markers: bool = False,
 ) -> dict[str, Any]:
     """Land a finished task on the integration branch as one commit carrying code and state.
 
     The task branch is combined into a single commit (a squash). On a conflict the
     landing is left in progress and ``MergeConflict`` is raised. Resolve the files,
-    then call again with ``resume=True``; or ``abort=True`` to back out.
+    then call again with ``resume=True`` and the files in ``resolved``; or
+    ``abort=True`` to back out.
     """
     repo.require_initialized()
     task = repo.find_task(task_id)
@@ -736,17 +768,13 @@ def land(
     if in_progress and not (resume and in_progress == task_id):
         raise Refused(
             f"the landing of task {in_progress} is still in progress; finish it with "
-            f"'agentsmosaic land {in_progress} --continue' or back out with '--abort'"
+            f"'agentsmosaic land {in_progress} --continue --resolved <files>' or back out with '--abort'"
         )
 
     if resume:
         if in_progress != task_id:
             raise Refused(f"no landing of task {task_id} is in progress")
-        # The lead resolves by editing files; it does not run git. A conflicted file
-        # counts as resolved once no conflict markers are left in it.
-        unresolved = [path for path in repo.git.unmerged_files() if _has_conflict_markers(repo.root / path)]
-        if unresolved:
-            raise MergeConflict("these files still have conflicts", unresolved, _land_next(task_id))
+        _require_conflicts_resolved(repo, task_id, resolved, allow_markers)
         repo.git.add_all()
     else:
         _require_clean(repo)
@@ -772,10 +800,11 @@ def land(
             fingerprint.record(repo)
         if not repo.git.merge_squash(branch):
             _set_landing(repo, task_id)
+            conflicted = repo.git.unmerged_files()
             raise MergeConflict(
                 f"landing task {task_id} stopped on a conflict; the landing is left in progress",
-                repo.git.unmerged_files(),
-                _land_next(task_id),
+                conflicted,
+                _land_next(task_id, conflicted),
             )
 
     landed = repo.find_task(task_id)

@@ -208,6 +208,8 @@ def _land(args: argparse.Namespace) -> None:
         resume=args.resume,
         abort=args.abort,
         accept_fingerprint=args.accept_fingerprint,
+        resolved=args.resolved,
+        allow_markers=args.allow_markers,
     )
     if result.get("aborted"):
         _print(args, result, f"Landing of {args.task} aborted; nothing was landed.")
@@ -391,6 +393,12 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("task")
     sub.add_argument("--tokens", type=int, help="the worker's reported token use")
     sub.add_argument("--continue", dest="resume", action="store_true", help="finish after resolving conflicts")
+    sub.add_argument(
+        "--resolved", nargs="+", default=[], metavar="FILE", help="with --continue: each conflicted file you resolved"
+    )
+    sub.add_argument(
+        "--allow-markers", action="store_true", help="with --continue: a resolved file may hold conflict-marker lines"
+    )
     sub.add_argument("--abort", action="store_true", help="back out of a conflicted landing")
     sub.add_argument("--accept-fingerprint", action="store_true")
 

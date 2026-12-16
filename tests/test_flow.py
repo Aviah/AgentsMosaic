@@ -17,10 +17,15 @@ def commit_work(worktree: Path, message: str = "work") -> None:
     git(worktree, "commit", "-m", message)
 
 
-def finish(planned: Planned, claim: dict, file: str, content: str) -> None:
-    """A worker changes one file, records its decision, and finishes the task."""
+def finish(planned: Planned, claim: dict, file: str, content: str | bytes | None) -> None:
+    """A worker changes one file (``None`` deletes it), records its decision, and finishes the task."""
     worktree = Path(claim["worktree"])
-    (worktree / file).write_text(content, encoding="utf-8")
+    if content is None:
+        (worktree / file).unlink()
+    elif isinstance(content, bytes):
+        (worktree / file).write_bytes(content)
+    else:
+        (worktree / file).write_text(content, encoding="utf-8")
     worker = worker_repo(claim)
     record_decision(worker, worker.current_task())
     commit_work(worktree)
@@ -273,28 +278,40 @@ def test_done_is_refused_during_an_unfinished_merge(planned: Planned) -> None:
         ops.finish_done(worker)
 
 
-def _race(planned: Planned) -> None:
+MORNING = "def greet():\n    return 'good morning'\n"
+EVENING = "def greet():\n    return 'good evening'\n"
+
+
+def _race(
+    planned: Planned,
+    file: str = "app.py",
+    first: str | bytes | None = MORNING,
+    second: str | bytes | None = EVENING,
+) -> None:
     """Two workers finish the same file from the same base; the first one lands."""
     repo = planned.repo
-    first = ops.claim(repo, planned.tasks[0].id)
-    second = ops.claim(repo, planned.tasks[1].id)
-    finish(planned, first, "app.py", "def greet():\n    return 'good morning'\n")
-    finish(planned, second, "app.py", "def greet():\n    return 'good evening'\n")
+    one = ops.claim(repo, planned.tasks[0].id)
+    two = ops.claim(repo, planned.tasks[1].id)
+    finish(planned, one, file, first)
+    finish(planned, two, file, second)
     ops.land(repo, planned.tasks[0].id)
+
+
+def _conflict(planned: Planned) -> list[str]:
+    """Land the late task of a race and return the files it conflicts in."""
+    with pytest.raises(MergeConflict) as caught:
+        ops.land(planned.repo, planned.tasks[1].id)
+    return caught.value.files
 
 
 def test_a_race_at_landing_is_resolved_by_the_lead(planned: Planned) -> None:
     repo, late = planned.repo, planned.tasks[1]
     _race(planned)
-    with pytest.raises(MergeConflict) as caught:
-        ops.land(repo, late.id)
-    assert caught.value.files == ["app.py"]
+    assert _conflict(planned) == ["app.py"]
     assert ops.status(repo, repo.find_track(planned.track.full))["landing_in_progress"] == late.id
 
-    with pytest.raises(MergeConflict):
-        ops.land(repo, late.id, resume=True)
     (repo.root / "app.py").write_text("def greet():\n    return 'good morning and evening'\n", encoding="utf-8")
-    result = ops.land(repo, late.id, resume=True)
+    result = ops.land(repo, late.id, resume=True, resolved=["app.py"])
     assert result["resolved_conflict"]
     assert repo.find_task(late.id).state == schema.DONE
     assert repo.git.is_clean()
@@ -302,25 +319,67 @@ def test_a_race_at_landing_is_resolved_by_the_lead(planned: Planned) -> None:
     assert board["conflicts"] == 1 and board["landing_in_progress"] is None
 
 
+def test_a_conflicted_file_must_be_named_as_resolved(planned: Planned) -> None:
+    repo, late = planned.repo, planned.tasks[1]
+    _race(planned)
+    _conflict(planned)
+    (repo.root / "app.py").write_text("def greet():\n    return 'good day'\n", encoding="utf-8")
+    for names in ([], ["other.py"]):
+        with pytest.raises(MergeConflict) as caught:
+            ops.land(repo, late.id, resume=True, resolved=names)
+        assert caught.value.files == ["app.py"] and "not named" in str(caught.value)
+    assert ops.land(repo, late.id, resume=True, resolved=["./app.py"])["resolved_conflict"]
+
+
+def test_a_named_file_that_still_has_markers_is_refused(planned: Planned) -> None:
+    repo, late = planned.repo, planned.tasks[1]
+    _race(planned)
+    _conflict(planned)
+    with pytest.raises(MergeConflict) as caught:
+        ops.land(repo, late.id, resume=True, resolved=["app.py"])
+    assert caught.value.files == ["app.py"] and "markers" in str(caught.value)
+    # A file may hold such lines for its own reasons; then the lead says so.
+    ops.land(repo, late.id, resume=True, resolved=["app.py"], allow_markers=True)
+    assert "<<<<<<< " in (repo.root / "app.py").read_text(encoding="utf-8")
+
+
 def test_a_conflict_in_a_file_with_a_non_ascii_name_is_not_taken_as_resolved(planned: Planned) -> None:
     # git quotes such a name ("caf\303\251.py") unless asked for the exact one.
     repo, late = planned.repo, planned.tasks[1]
-    first = ops.claim(repo, planned.tasks[0].id)
-    second = ops.claim(repo, late.id)
-    finish(planned, first, "café.py", "x = 1\n")
-    finish(planned, second, "café.py", "x = 2\n")
-    ops.land(repo, planned.tasks[0].id)
-
+    _race(planned, "café.py", "x = 1\n", "x = 2\n")
+    assert _conflict(planned) == ["café.py"]
     with pytest.raises(MergeConflict) as caught:
-        ops.land(repo, late.id)
-    assert caught.value.files == ["café.py"]
-    with pytest.raises(MergeConflict) as caught:
-        ops.land(repo, late.id, resume=True)
+        ops.land(repo, late.id, resume=True, resolved=["café.py"])
     assert caught.value.files == ["café.py"]
 
     (repo.root / "café.py").write_text("x = 3\n", encoding="utf-8")
-    ops.land(repo, late.id, resume=True)
+    ops.land(repo, late.id, resume=True, resolved=["café.py"])
     assert (repo.root / "café.py").read_text(encoding="utf-8") == "x = 3\n"
+    assert repo.git.is_clean()
+
+
+def test_a_deleted_file_changed_by_the_late_task_does_not_come_back_unnoticed(planned: Planned) -> None:
+    # git leaves the late task's version in place, with no markers in it.
+    repo, late = planned.repo, planned.tasks[1]
+    _race(planned, "app.py", None, EVENING)
+    assert _conflict(planned) == ["app.py"]
+    with pytest.raises(MergeConflict):
+        ops.land(repo, late.id, resume=True)
+    (repo.root / "app.py").unlink()  # what has landed stays: the file remains deleted
+    ops.land(repo, late.id, resume=True, resolved=["app.py"])
+    assert not (repo.root / "app.py").exists()
+    assert repo.git.is_clean()
+
+
+def test_a_binary_conflict_is_not_taken_as_resolved(planned: Planned) -> None:
+    # git cannot put markers in a binary file; it leaves the landed version in place.
+    repo, late = planned.repo, planned.tasks[1]
+    _race(planned, "logo.bin", b"\x00\x01one", b"\x00\x01two")
+    assert _conflict(planned) == ["logo.bin"]
+    with pytest.raises(MergeConflict):
+        ops.land(repo, late.id, resume=True)
+    ops.land(repo, late.id, resume=True, resolved=["logo.bin"])
+    assert (repo.root / "logo.bin").read_bytes() == b"\x00\x01one"
     assert repo.git.is_clean()
 
 
