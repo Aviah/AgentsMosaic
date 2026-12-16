@@ -97,6 +97,19 @@ class Git:
         output = self.run("diff", "--name-only", "--diff-filter=U", "-z")
         return [name for name in output.split("\0") if name]
 
+    def unmerged_sides(self) -> dict[str, set[int]]:
+        """For each conflicted file, the versions git holds: 1 the common start, 2 ours, 3 theirs.
+
+        A side that is missing deleted the file, or never had it.
+        """
+        output = self.run("ls-files", "--unmerged", "-z")
+        sides: dict[str, set[int]] = {}
+        for entry in output.split("\0"):
+            if entry:
+                details, _, path = entry.partition("\t")
+                sides.setdefault(path, set()).add(int(details.split()[2]))
+        return sides
+
     # -- reading history -----------------------------------------------------
 
     def changed_files(self, base: str, tip: str, path: str | None = None) -> list[list[str]]:
@@ -113,6 +126,16 @@ class Git:
     def list_files_at(self, ref: str, path: str) -> list[str]:
         output = self.run("ls-tree", "-r", "--name-only", ref, "--", path, check=False)
         return output.splitlines() if output else []
+
+    def subjects(self, base: str, tip: str, path: str) -> list[str]:
+        """The first lines of the commits after ``base`` up to ``tip`` that changed a file, newest first."""
+        output = self.run("log", "--format=%s", f"{base}..{tip}", "--", path)
+        return output.splitlines() if output else []
+
+    def diff_of_file(self, base: str, tip: str, path: str) -> str:
+        """How one file differs between two commits, as a plain diff."""
+        # No external diff tool and no text conversion: both would run a command the repo configures.
+        return self.run("diff", "--no-color", "--no-ext-diff", "--no-textconv", base, tip, "--", path)
 
     def commits_ahead(self, base: str, tip: str, excluding: str | None = None) -> int:
         """Commits in ``tip`` that ``base`` lacks; with ``excluding``, only those that change other paths."""

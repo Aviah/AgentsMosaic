@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import SCHEMA_VERSION, fingerprint, schema
+from . import SCHEMA_VERSION, conflicts, fingerprint, schema
 from .config import DEFAULT_FILE_TEXT, LOCAL_FILE, PROJECT_FILE
 from .document import Document, save
 from .errors import MergeConflict, MosaicError, Refused, ValidationFailed
@@ -693,8 +693,20 @@ def _land_next(task_id: str, files: Sequence[str]) -> str:
     return (
         f"Resolve the files, then name each one you resolved:\n"
         f"  agentsmosaic land {task_id} --continue --resolved {shlex.join(files)}\n"
-        f"Or back out: agentsmosaic land {task_id} --abort"
+        f"Or back out: agentsmosaic land {task_id} --abort\n"
+        "To see what each side did to each file: agentsmosaic conflict"
     )
+
+
+def conflict_report(repo: Repo) -> dict[str, Any]:
+    """The conflict of the landing in progress: each file, its kind, and what each side did to it."""
+    repo.require_initialized()
+    task_id = _landing_in_progress(repo)
+    if task_id is None:
+        raise Refused("no landing is in progress, so there is no conflict to show")
+    _require_track_branch(repo, repo.find_track(repo.find_task(task_id).track))
+    files = conflicts.report(repo, task_id)
+    return {"task": task_id, "files": [file.as_dict() for file in files], "text": conflicts.render(files)}
 
 
 _CONFLICT_MARKER = re.compile(r"^(<{7}|>{7})( |$)", re.MULTILINE)
@@ -805,6 +817,7 @@ def land(
                 f"landing task {task_id} stopped on a conflict; the landing is left in progress",
                 conflicted,
                 _land_next(task_id, conflicted),
+                report=conflicts.render(conflicts.report(repo, task_id)),
             )
 
     landed = repo.find_task(task_id)

@@ -383,6 +383,54 @@ def test_a_binary_conflict_is_not_taken_as_resolved(planned: Planned) -> None:
     assert repo.git.is_clean()
 
 
+def test_the_conflict_report_says_what_each_side_did(planned: Planned) -> None:
+    repo, landed, late = planned.repo, planned.tasks[0], planned.tasks[1]
+    _race(planned)
+    with pytest.raises(MergeConflict) as caught:
+        ops.land(repo, late.id)
+    report = ops.conflict_report(repo)
+    assert caught.value.report == report["text"]
+    assert report["task"] == late.id
+    (file,) = report["files"]
+    assert file["path"] == "app.py" and file["has_markers"]
+    assert "changed on both sides" in file["kind"]
+    # the lead learns which landed task to read, without working it out
+    assert file["landed_by"] == [f"task {landed.id} ({landed.title}): {repo.relative(repo.find_task(landed.id).path)}"]
+    assert "+    return 'good morning'" in file["landed_change"]
+    assert "+    return 'good evening'" in file["incoming_change"]
+
+
+def test_the_conflict_report_names_the_kinds_that_have_no_markers(planned: Planned) -> None:
+    repo = planned.repo
+    _race(planned, "app.py", None, EVENING)
+    _conflict(planned)
+    (file,) = ops.conflict_report(repo)["files"]
+    assert not file["has_markers"]
+    assert file["kind"].startswith("deleted on the integration branch, changed by the task")
+    assert file["landed_change"] == "deleted the file"
+    assert file["incoming_change"].startswith("changed the file:")
+
+
+def test_the_conflict_report_of_a_binary_file(planned: Planned) -> None:
+    _race(planned, "logo.bin", b"\x00\x01one", b"\x00\x01two")
+    _conflict(planned)
+    (file,) = ops.conflict_report(planned.repo)["files"]
+    assert file["kind"].startswith("binary file") and not file["has_markers"]
+    assert file["landed_change"] == file["incoming_change"] == "added the file (binary, nothing to show)"
+
+
+def test_a_long_change_is_cut_short_in_the_conflict_report(planned: Planned) -> None:
+    _race(planned, "long.txt", "".join(f"a{n}\n" for n in range(200)), "".join(f"b{n}\n" for n in range(200)))
+    _conflict(planned)
+    (file,) = ops.conflict_report(planned.repo)["files"]
+    assert file["landed_change"].splitlines()[-1] == "... 161 more line(s)"
+
+
+def test_there_is_no_conflict_report_without_a_landing_in_progress(planned: Planned) -> None:
+    with pytest.raises(Refused):
+        ops.conflict_report(planned.repo)
+
+
 def test_a_conflicted_landing_can_be_backed_out(planned: Planned) -> None:
     repo, late = planned.repo, planned.tasks[1]
     _race(planned)

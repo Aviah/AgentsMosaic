@@ -19,9 +19,11 @@ it. Never undo landed work to make the incoming change fit.
 
 ## Resolve
 
-1. Open the conflicting files and look at the conflict markers.
-2. To know what each side intended, read the two task files: the incoming task's, and the one whose landed change
-   it collides with (under `.mosaic/done/`). Read only what the conflict needs.
+1. Read the conflict report that `land` printed; `agentsmosaic conflict` shows it again. For each file it gives
+   the kind of conflict, the landed task it collides with, and what each side did to the file since they parted.
+   Then open the files that have conflict markers.
+2. To know what each side intended, read the two task files: the incoming task's, and the landed one the report
+   names (under `.mosaic/done/`). Read only what the conflict needs.
 3. Edit the files so the landed change is intact and the incoming change is applied on top of it. Remove the
    markers.
 4. Run the track's readiness checks (`agentsmosaic track show`, section `## Readiness checks`) on the result.
@@ -34,8 +36,8 @@ You get one attempt. If it does not work out, back out as described below.
 
 ### Conflicts with no markers
 
-Some conflicted files have no markers in them. Nothing in the file shows the conflict, so decide what the file
-should be before you name it as resolved:
+Some conflicted files have no markers in them; the report says which. Nothing in the file shows the conflict, so
+decide what the file should be before you name it as resolved:
 
 - **One task deleted the file and the other changed it.** The file is there, in the changed version. If the
   landed task deleted it, it normally stays deleted: delete the file. If the landed task changed it and the

@@ -18,10 +18,11 @@ class MergeConflict(MosaicError):
 
     exit_code = 3
 
-    def __init__(self, message: str, files: list[str], next_step: str = "") -> None:
+    def __init__(self, message: str, files: list[str], next_step: str = "", report: str = "") -> None:
         super().__init__(message)
         self.files = files
         self.next_step = next_step
+        self.report = report  # what each side did to each file, when it is known
 
 
 class ValidationFailed(MosaicError):

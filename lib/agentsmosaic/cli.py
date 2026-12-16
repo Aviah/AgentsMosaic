@@ -222,6 +222,12 @@ def _land(args: argparse.Namespace) -> None:
     _print(args, result, text)
 
 
+def _conflict(args: argparse.Namespace) -> None:
+    result = ops.conflict_report(_repo(args))
+    text = result.pop("text")
+    _print(args, result, text or f"The landing of {result['task']} has no conflicted files left.")
+
+
 def _release(args: argparse.Namespace) -> None:
     result = ops.release(_repo(args), args.task, args.reason, to=args.to)
     _print(
@@ -402,6 +408,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--abort", action="store_true", help="back out of a conflicted landing")
     sub.add_argument("--accept-fingerprint", action="store_true")
 
+    add("conflict", _conflict, "show the conflict of the landing in progress: each file and what each side did")
+
     sub = add("release", _release, "take back a claimed task; partial work is discarded")
     sub.add_argument("task")
     sub.add_argument("--reason", required=True)
@@ -435,8 +443,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         return int(result) if isinstance(result, int) else 0
     except MergeConflict as exc:
         print(f"agentsmosaic: {exc}", file=sys.stderr)
-        for path in exc.files:
-            print(f"  conflict: {path}", file=sys.stderr)
+        if exc.report:
+            print(exc.report, file=sys.stderr)
+        else:
+            for path in exc.files:
+                print(f"  conflict: {path}", file=sys.stderr)
         if exc.next_step:
             print(exc.next_step, file=sys.stderr)
         return exc.exit_code
