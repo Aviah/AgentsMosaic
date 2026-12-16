@@ -1038,7 +1038,8 @@ def unclaim(repo: Repo, task_id: str, reason: str, to: str | None = None) -> dic
     if target == schema.AWAITING_INPUT:
         work = (
             f"What the worker made is kept on the branch `{kept}`, to read or copy from. It is not landed, and it "
-            "is deleted when this task lands or is dropped.\n\n"
+            "is deleted when this task lands or is dropped. To see what the worker changed:\n\n"
+            f"    git diff {track.branch}...{kept}\n\n"
             if kept
             else ""
         )

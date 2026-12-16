@@ -700,7 +700,11 @@ def test_unclaim_keeps_what_the_worker_made_committed_or_not(planned: Planned) -
     assert not repo.git.branch_exists(claim["branch"])
     assert repo.git.is_clean()
     assert "good morning" not in (repo.root / "app.py").read_text(encoding="utf-8")
-    assert f"`{kept}`" in repo.find_task(task.id).doc.section(schema.SEC_QUESTIONS)
+    # the developer finds the work from the task file: the branch, and the command that shows it
+    question = repo.find_task(task.id).doc.section(schema.SEC_QUESTIONS)
+    look = f"git diff {planned.track.branch}...{kept}"
+    assert f"`{kept}`" in question and look in question
+    assert "draft.py" in git(repo.root, *look.split()[1:], "--name-only")
 
 
 def test_unclaim_keeps_the_branch_of_a_worker_whose_worktree_is_gone(planned: Planned) -> None:
