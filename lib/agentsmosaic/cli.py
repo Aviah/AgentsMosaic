@@ -1,12 +1,11 @@
 """The ``agentsmosaic`` command line."""
 
-from __future__ import annotations
-
 import argparse
 import json
 import sys
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any
 
 from . import __version__, fingerprint, hooks, ops, schema
 from .errors import MergeConflict, MosaicError
@@ -145,7 +144,7 @@ def _ready(args: argparse.Namespace) -> None:
         }
         for item in surveyed
     ]
-    lines: List[str] = []
+    lines: list[str] = []
     for item in data:
         if item["ready"]:
             execution = item["execution"]
@@ -238,7 +237,7 @@ def _log(args: argparse.Namespace) -> None:
     _print(args, {"logged": True}, "Logged.")
 
 
-def _board_text(board: Dict[str, Any]) -> str:
+def _board_text(board: dict[str, Any]) -> str:
     counts = board["counts"]
     lines = [
         f"Track {board['track']} ({board['kind']}) on {board['branch']}",
@@ -415,7 +414,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         result = args.handler(args)

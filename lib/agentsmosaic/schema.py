@@ -1,9 +1,7 @@
 """The task and track file formats: fields, headings, values, and validation."""
 
-from __future__ import annotations
-
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from . import SCHEMA_VERSION
 from .document import Document
@@ -15,10 +13,10 @@ CLAIMED = "claimed"
 AWAITING_INPUT = "awaiting_input"
 DONE = "done"
 DROPPED = "dropped"
-STATES: Tuple[str, ...] = (BACKLOG, CLAIMED, AWAITING_INPUT, DONE, DROPPED)
-WORKER_ENDINGS: Tuple[str, ...] = (DONE, AWAITING_INPUT, DROPPED)
+STATES: tuple[str, ...] = (BACKLOG, CLAIMED, AWAITING_INPUT, DONE, DROPPED)
+WORKER_ENDINGS: tuple[str, ...] = (DONE, AWAITING_INPUT, DROPPED)
 
-TRANSITIONS: Dict[str, Tuple[str, ...]] = {
+TRANSITIONS: dict[str, tuple[str, ...]] = {
     BACKLOG: (CLAIMED, DROPPED),
     CLAIMED: (DONE, AWAITING_INPUT, DROPPED, BACKLOG),
     AWAITING_INPUT: (BACKLOG, DROPPED),
@@ -42,7 +40,7 @@ SEC_QUESTIONS = "Questions"
 SEC_RESULT = "Result"
 SEC_NOTES = "Notes for the track"
 
-TASK_SECTIONS: Tuple[str, ...] = (
+TASK_SECTIONS: tuple[str, ...] = (
     SEC_GOAL,
     SEC_CURRENT,
     SEC_CHANGE,
@@ -53,9 +51,9 @@ TASK_SECTIONS: Tuple[str, ...] = (
     SEC_RESULT,
     SEC_NOTES,
 )
-TASK_REQUIRED_SECTIONS: Tuple[str, ...] = (SEC_GOAL, SEC_CURRENT, SEC_CHANGE, SEC_EXPECTED)
+TASK_REQUIRED_SECTIONS: tuple[str, ...] = (SEC_GOAL, SEC_CURRENT, SEC_CHANGE, SEC_EXPECTED)
 
-TASK_FIELDS: Tuple[str, ...] = (
+TASK_FIELDS: tuple[str, ...] = (
     "schema",
     "id",
     "title",
@@ -94,7 +92,7 @@ TSEC_MATERIAL = "Supporting material"
 TSEC_RECOMMENDATION = "Recommendation"
 TSEC_NOTES = "Notes"
 
-TRACK_SECTIONS: Tuple[str, ...] = (
+TRACK_SECTIONS: tuple[str, ...] = (
     TSEC_INTENT,
     TSEC_GUIDELINES,
     TSEC_CONSTRAINTS,
@@ -108,9 +106,9 @@ TRACK_SECTIONS: Tuple[str, ...] = (
     TSEC_RECOMMENDATION,
     TSEC_NOTES,
 )
-TRACK_REFACTOR_SECTIONS: Tuple[str, ...] = (TSEC_CONSTRAINTS, TSEC_LEGACY, TSEC_OLD_NEW, TSEC_CUTOVER)
+TRACK_REFACTOR_SECTIONS: tuple[str, ...] = (TSEC_CONSTRAINTS, TSEC_LEGACY, TSEC_OLD_NEW, TSEC_CUTOVER)
 # What a worker receives with its task, in this order.
-TRACK_WORKER_SECTIONS: Tuple[str, ...] = (
+TRACK_WORKER_SECTIONS: tuple[str, ...] = (
     TSEC_GUIDELINES,
     TSEC_CONSTRAINTS,
     TSEC_LEGACY,
@@ -119,7 +117,7 @@ TRACK_WORKER_SECTIONS: Tuple[str, ...] = (
     TSEC_NOTES,
 )
 
-TRACK_FIELDS: Tuple[str, ...] = (
+TRACK_FIELDS: tuple[str, ...] = (
     "schema",
     "id",
     "name",
@@ -141,7 +139,7 @@ DEMANDING_ALL = "all"
 # --- helpers ----------------------------------------------------------------
 
 
-def alternatives_of(task: Document) -> List[Tuple[str, str]]:
+def alternatives_of(task: Document) -> list[tuple[str, str]]:
     """The alternatives written in a task, as (id, summary) pairs."""
     return _ALTERNATIVE.findall(task.sections.get(SEC_ALTERNATIVES, ""))
 
@@ -150,12 +148,12 @@ def claim_count(task: Document) -> int:
     return sum(1 for entry in history_of(task) if entry.get("state") == CLAIMED)
 
 
-def history_of(task: Document) -> List[Dict[str, Any]]:
+def history_of(task: Document) -> list[dict[str, Any]]:
     history = task.meta.get("history")
     return history if isinstance(history, list) else []
 
 
-def last_claim(task: Document) -> Optional[Dict[str, Any]]:
+def last_claim(task: Document) -> dict[str, Any] | None:
     for entry in reversed(history_of(task)):
         if entry.get("state") == CLAIMED:
             return entry
@@ -179,13 +177,13 @@ def _is_id_list(value: Any) -> bool:
     return isinstance(value, list) and all(isinstance(item, str) and _ID.match(item) for item in value)
 
 
-def validate_task(task: Document, state: Optional[str] = None) -> List[str]:
+def validate_task(task: Document, state: str | None = None) -> list[str]:
     """Problems with a task file. An empty list means it is valid.
 
     ``state`` is the folder the file is in; it adds the checks that belong to
     that state (a done task has its alternatives, and so on).
     """
-    problems: List[str] = []
+    problems: list[str] = []
     meta = task.meta
 
     for key in meta:
@@ -261,9 +259,9 @@ def validate_task(task: Document, state: Optional[str] = None) -> List[str]:
     return problems
 
 
-def done_gate(task: Document, minimum: int, maximum: Optional[int]) -> List[str]:
+def done_gate(task: Document, minimum: int, maximum: int | None) -> list[str]:
     """What must be in a task before it can be finished."""
-    problems: List[str] = []
+    problems: list[str] = []
     recorded = [alt_id for alt_id, _summary in alternatives_of(task)]
     count = len(recorded)
     if count < minimum:
@@ -288,8 +286,8 @@ def done_gate(task: Document, minimum: int, maximum: Optional[int]) -> List[str]
     return problems
 
 
-def validate_track(track: Document) -> List[str]:
-    problems: List[str] = []
+def validate_track(track: Document) -> list[str]:
+    problems: list[str] = []
     meta = track.meta
 
     for key in meta:

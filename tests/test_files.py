@@ -1,7 +1,5 @@
 """The file format, the schema rules and the configuration. No git needed."""
 
-from __future__ import annotations
-
 from pathlib import Path
 
 import pytest

@@ -1,9 +1,5 @@
 """Error types. Each maps to a process exit code in the CLI."""
 
-from __future__ import annotations
-
-from typing import List
-
 
 class MosaicError(Exception):
     """Something is wrong with the repo, the files or the call."""
@@ -22,7 +18,7 @@ class MergeConflict(MosaicError):
 
     exit_code = 3
 
-    def __init__(self, message: str, files: List[str], next_step: str = "") -> None:
+    def __init__(self, message: str, files: list[str], next_step: str = "") -> None:
         super().__init__(message)
         self.files = files
         self.next_step = next_step
@@ -33,6 +29,6 @@ class ValidationFailed(MosaicError):
 
     exit_code = 4
 
-    def __init__(self, problems: List[str]) -> None:
+    def __init__(self, problems: list[str]) -> None:
         super().__init__("\n".join(problems))
         self.problems = problems

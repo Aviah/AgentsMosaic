@@ -1,11 +1,9 @@
 """Small helpers: time, ids, slugs."""
 
-from __future__ import annotations
-
 import os
 import re
 import secrets
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 _ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
 _ISO_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
@@ -16,7 +14,7 @@ def now() -> datetime:
     override = os.environ.get("AGENTSMOSAIC_NOW")
     if override:
         return parse_iso(override)
-    return datetime.now(timezone.utc).replace(microsecond=0)
+    return datetime.now(UTC).replace(microsecond=0)
 
 
 def now_iso() -> str:
@@ -25,8 +23,8 @@ def now_iso() -> str:
 
 def to_iso(value: datetime) -> str:
     if value.tzinfo is None:
-        value = value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc).strftime(_ISO_FORMAT)
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(UTC).strftime(_ISO_FORMAT)
 
 
 def parse_iso(value: str) -> datetime:
@@ -35,8 +33,8 @@ def parse_iso(value: str) -> datetime:
         text = text[:-1] + "+00:00"
     parsed = datetime.fromisoformat(text)
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
 
 
 def minutes_between(start_iso: str, end: datetime) -> float:

@@ -4,12 +4,10 @@ Every state-changing git operation the plugin performs goes through this
 module. It never pushes, pulls or fetches, and it never bypasses commit hooks.
 """
 
-from __future__ import annotations
-
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Sequence
 
 from .errors import MosaicError
 
@@ -54,7 +52,7 @@ class Git:
         path = Path(self.run("rev-parse", "--git-common-dir"))
         return path if path.is_absolute() else (self.cwd / path).resolve()
 
-    def current_branch(self) -> Optional[str]:
+    def current_branch(self) -> str | None:
         name = self.run("symbolic-ref", "--quiet", "--short", "HEAD", check=False)
         return name or None
 
@@ -64,7 +62,7 @@ class Git:
     def branch_exists(self, name: str) -> bool:
         return self.ok("show-ref", "--verify", "--quiet", f"refs/heads/{name}")
 
-    def branches(self, prefix: str) -> List[str]:
+    def branches(self, prefix: str) -> list[str]:
         """Local branch names that start with a prefix."""
         output = self.run("for-each-ref", "--format=%(refname:short)", f"refs/heads/{prefix}")
         return output.splitlines() if output else []
@@ -72,7 +70,7 @@ class Git:
     def is_clean(self) -> bool:
         return not self.status_lines()
 
-    def status_lines(self) -> List[str]:
+    def status_lines(self) -> list[str]:
         """Porcelain status, one 'XY path' line per file, untracked files listed singly."""
         result = subprocess.run(
             ["git", "status", "--porcelain", "--untracked-files=all"],
@@ -90,13 +88,13 @@ class Git:
     def merge_in_progress(self) -> bool:
         return self.ok("rev-parse", "--verify", "--quiet", "MERGE_HEAD")
 
-    def unmerged_files(self) -> List[str]:
+    def unmerged_files(self) -> list[str]:
         output = self.run("diff", "--name-only", "--diff-filter=U")
         return output.splitlines() if output else []
 
     # -- reading history -----------------------------------------------------
 
-    def changed_files(self, base: str, tip: str, path: Optional[str] = None) -> List[List[str]]:
+    def changed_files(self, base: str, tip: str, path: str | None = None) -> list[list[str]]:
         """Name-status lines for what ``tip`` changed since it left ``base``."""
         args = ["diff", "--name-status", "--find-renames", f"{base}...{tip}"]
         if path:
@@ -107,11 +105,11 @@ class Git:
     def file_exists_at(self, ref: str, path: str) -> bool:
         return self.ok("cat-file", "-e", f"{ref}:{path}")
 
-    def list_files_at(self, ref: str, path: str) -> List[str]:
+    def list_files_at(self, ref: str, path: str) -> list[str]:
         output = self.run("ls-tree", "-r", "--name-only", ref, "--", path, check=False)
         return output.splitlines() if output else []
 
-    def commits_ahead(self, base: str, tip: str, excluding: Optional[str] = None) -> int:
+    def commits_ahead(self, base: str, tip: str, excluding: str | None = None) -> int:
         """Commits in ``tip`` that ``base`` lacks; with ``excluding``, only those that change other paths."""
         args = ["rev-list", "--count", f"{base}..{tip}"]
         if excluding:

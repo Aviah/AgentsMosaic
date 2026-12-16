@@ -1,7 +1,6 @@
 """The workflow against a real git repo: plan, claim, finish, land, and the other endings."""
 
-from __future__ import annotations
-
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -9,7 +8,6 @@ import pytest
 from agentsmosaic import fingerprint, ops, schema
 from agentsmosaic.errors import MergeConflict, Refused, ValidationFailed
 from agentsmosaic.store import Repo
-
 from conftest import Planned, fill, git, record_decision, with_local_config, worker_repo
 
 
@@ -269,7 +267,7 @@ def test_done_is_refused_during_an_unfinished_merge(planned: Planned) -> None:
     worker = worker_repo(second)
     record_decision(worker, worker.current_task())
     commit_work(worktree)
-    with pytest.raises(Exception):
+    with pytest.raises(subprocess.CalledProcessError):  # the merge stops on the conflict
         git(worktree, "merge", planned.track.branch, "-m", "update")
     with pytest.raises(Refused):
         ops.finish_done(worker)

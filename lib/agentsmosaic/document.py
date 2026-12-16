@@ -5,18 +5,15 @@ sequence of ``## Heading`` sections. Both task files and track files use this
 shape; what the fields and headings must be is decided in ``schema.py``.
 """
 
-from __future__ import annotations
-
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
-
-from .errors import MosaicError
-from .util import to_iso
+from typing import Any
 
 from ._vendor import yaml  # the bundled copy, shipped with the plugin
+from .errors import MosaicError
+from .util import to_iso
 
 _FENCE = "---"
 _HEADING = re.compile(r"^## +(.+?)\s*$")
@@ -27,8 +24,8 @@ _CODE_FENCE = re.compile(r"^(```|~~~)")
 class Document:
     """Frontmatter plus ordered body sections."""
 
-    meta: Dict[str, Any] = field(default_factory=dict)
-    sections: Dict[str, str] = field(default_factory=dict)
+    meta: dict[str, Any] = field(default_factory=dict)
+    sections: dict[str, str] = field(default_factory=dict)
     preamble: str = ""
 
     def section(self, name: str) -> str:
@@ -55,7 +52,7 @@ def _plain(value: Any) -> Any:
     return value
 
 
-def split_frontmatter(text: str) -> Tuple[Dict[str, Any], str]:
+def split_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     """Split a file's text into its frontmatter mapping and its body."""
     lines = text.splitlines()
     if not lines or lines[0].strip() != _FENCE:
@@ -76,11 +73,11 @@ def split_frontmatter(text: str) -> Tuple[Dict[str, Any], str]:
     return _plain(loaded), body
 
 
-def split_sections(body: str) -> Tuple[str, Dict[str, str]]:
+def split_sections(body: str) -> tuple[str, dict[str, str]]:
     """Split a body into the text before the first heading and its sections."""
-    preamble: List[str] = []
-    sections: Dict[str, List[str]] = {}
-    current: List[str] = preamble
+    preamble: list[str] = []
+    sections: dict[str, list[str]] = {}
+    current: list[str] = preamble
     in_code = False
     for line in body.splitlines():
         if _CODE_FENCE.match(line.strip()):
@@ -139,7 +136,7 @@ def save(path: Path, document: Document) -> None:
     path.write_text(render(document), encoding="utf-8")
 
 
-def load_yaml_file(path: Path) -> Dict[str, Any]:
+def load_yaml_file(path: Path) -> dict[str, Any]:
     """Read a plain YAML file (the config) as a mapping."""
     try:
         loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -152,5 +149,5 @@ def load_yaml_file(path: Path) -> Dict[str, Any]:
     return _plain(loaded)
 
 
-def dump_yaml(data: Dict[str, Any]) -> str:
+def dump_yaml(data: dict[str, Any]) -> str:
     return yaml.safe_dump(data, default_flow_style=False, sort_keys=False, allow_unicode=True)

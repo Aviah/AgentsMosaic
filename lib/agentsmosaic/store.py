@@ -11,11 +11,8 @@ Local, uncommitted state (worktrees, the fingerprint, check memory) is under
 ``.mosaic/run/`` in the main checkout, and is git-ignored.
 """
 
-from __future__ import annotations
-
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Tuple
 
 from . import config as config_module
 from .config import Config
@@ -84,7 +81,7 @@ class Repo:
         common = self.git.common_dir()
         # The main checkout is the parent of the shared .git directory.
         self.main_root = common.parent if common.name == ".git" else self.root
-        self._config: Optional[Config] = None
+        self._config: Config | None = None
 
     # -- paths ---------------------------------------------------------------
 
@@ -133,8 +130,8 @@ class Repo:
 
     # -- tasks ---------------------------------------------------------------
 
-    def tasks(self, state: Optional[str] = None, track: Optional[str] = None) -> List[TaskRef]:
-        found: List[TaskRef] = []
+    def tasks(self, state: str | None = None, track: str | None = None) -> list[TaskRef]:
+        found: list[TaskRef] = []
         for name in STATES if state is None else (state,):
             folder = self.state_dir(name)
             if not folder.is_dir():
@@ -164,10 +161,10 @@ class Repo:
 
     # -- tracks --------------------------------------------------------------
 
-    def tracks(self) -> List[TrackRef]:
+    def tracks(self) -> list[TrackRef]:
         if not self.tracks_dir.is_dir():
             return []
-        found: List[TrackRef] = []
+        found: list[TrackRef] = []
         for path in sorted(self.tracks_dir.glob("*.md")):
             if path.name.endswith(".log.md") or path.name.endswith(".pr.md"):
                 continue
@@ -201,7 +198,7 @@ class Repo:
             "Name the track, or switch to its branch."
         )
 
-    def resolve_track(self, reference: Optional[str]) -> TrackRef:
+    def resolve_track(self, reference: str | None) -> TrackRef:
         return self.find_track(reference) if reference else self.current_track()
 
     def current_task(self) -> TaskRef:
@@ -218,6 +215,6 @@ class Repo:
         save(track.path, track.doc)
 
 
-def split_full(full: str) -> Tuple[str, str]:
+def split_full(full: str) -> tuple[str, str]:
     track_id, _, name = full.partition("_")
     return track_id, name

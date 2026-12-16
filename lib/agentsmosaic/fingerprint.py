@@ -4,12 +4,9 @@ Recorded when a run starts and compared at landing and at the end, so that a
 hook or a command-valued setting added during a run does not go unnoticed.
 """
 
-from __future__ import annotations
-
 import hashlib
 import json
 from pathlib import Path
-from typing import Dict, List
 
 from .store import Repo
 
@@ -22,9 +19,9 @@ def _hash_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _hooks(common_dir: Path) -> Dict[str, str]:
+def _hooks(common_dir: Path) -> dict[str, str]:
     hooks_dir = common_dir / "hooks"
-    found: Dict[str, str] = {}
+    found: dict[str, str] = {}
     if hooks_dir.is_dir():
         for path in sorted(hooks_dir.rglob("*")):
             if path.is_file() and not path.name.endswith(".sample"):
@@ -32,9 +29,9 @@ def _hooks(common_dir: Path) -> Dict[str, str]:
     return found
 
 
-def _config(repo: Repo) -> Dict[str, str]:
+def _config(repo: Repo) -> dict[str, str]:
     output = repo.git.run("config", "--local", "--list", check=False)
-    settings: Dict[str, str] = {}
+    settings: dict[str, str] = {}
     for line in output.splitlines():
         key, _, value = line.partition("=")
         if not key.startswith(_IGNORED_CONFIG_PREFIXES):
@@ -45,7 +42,7 @@ def _config(repo: Repo) -> Dict[str, str]:
     return settings
 
 
-def take(repo: Repo) -> Dict[str, Dict[str, str]]:
+def take(repo: Repo) -> dict[str, dict[str, str]]:
     return {"hooks": _hooks(repo.git.common_dir()), "config": _config(repo)}
 
 
@@ -58,14 +55,14 @@ def recorded(repo: Repo) -> bool:
     return (repo.run_dir / FILE_NAME).is_file()
 
 
-def differences(repo: Repo) -> List[str]:
+def differences(repo: Repo) -> list[str]:
     """What changed in hooks and config since the fingerprint was recorded."""
     path = repo.run_dir / FILE_NAME
     if not path.is_file():
         return []
     before = json.loads(path.read_text(encoding="utf-8"))
     after = take(repo)
-    changes: List[str] = []
+    changes: list[str] = []
     for group, label in (("hooks", "git hook"), ("config", "git config")):
         old, new = before.get(group, {}), after.get(group, {})
         for key in sorted(set(old) | set(new)):

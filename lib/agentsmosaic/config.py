@@ -1,11 +1,9 @@
 """The plugin's configuration: built-in defaults, the project file, the local file."""
 
-from __future__ import annotations
-
 import copy
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from . import SCHEMA_VERSION
 from .document import load_yaml_file
@@ -20,7 +18,7 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 CONFLICT_MODES = ("resolve", "stop")
 FINISH_ACTIONS = ("open_pr",)
 
-DEFAULTS: Dict[str, Any] = {
+DEFAULTS: dict[str, Any] = {
     "schema": SCHEMA_VERSION,
     "specs": False,
     "profiles": {
@@ -50,7 +48,7 @@ DEFAULTS: Dict[str, Any] = {
 }
 
 
-def _merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
+def _merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     merged = copy.deepcopy(base)
     for key, value in override.items():
         if isinstance(value, dict) and isinstance(merged.get(key), dict):
@@ -60,8 +58,8 @@ def _merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
     return merged
 
 
-def _unknown_keys(data: Dict[str, Any], reference: Dict[str, Any], prefix: str = "") -> List[str]:
-    unknown: List[str] = []
+def _unknown_keys(data: dict[str, Any], reference: dict[str, Any], prefix: str = "") -> list[str]:
+    unknown: list[str] = []
     for key, value in data.items():
         if key not in reference:
             unknown.append(prefix + key)
@@ -79,12 +77,12 @@ class Profile:
 
 @dataclass(frozen=True)
 class Config:
-    data: Dict[str, Any]
+    data: dict[str, Any]
 
     # -- simple values -------------------------------------------------------
 
     @property
-    def specs_dir(self) -> Optional[str]:
+    def specs_dir(self) -> str | None:
         value = self.data.get("specs")
         return value if isinstance(value, str) and value.strip() else None
 
@@ -101,10 +99,10 @@ class Config:
         return str(self.data.get("worktree_setup") or "").strip()
 
     @property
-    def when_finished(self) -> List[str]:
+    def when_finished(self) -> list[str]:
         return list(self.data.get("when_finished") or [])
 
-    def limit(self, name: str) -> Optional[int]:
+    def limit(self, name: str) -> int | None:
         value = self.data["limits"].get(name)
         return int(value) if value is not None else None
 
@@ -119,8 +117,8 @@ class Config:
         return Profile(name="planner", model=str(entry["model"]), effort=str(entry["effort"]))
 
     def alternatives_range(
-        self, scope: str, track_range: Optional[Dict[str, int]] = None
-    ) -> Tuple[int, int, bool]:
+        self, scope: str, track_range: dict[str, int] | None = None
+    ) -> tuple[int, int, bool]:
         """The (min, max) of alternatives for a task, and whether it was clamped.
 
         A track's recommendation wins over the scope default, inside the hard limits.
@@ -133,7 +131,7 @@ class Config:
         return low, high, clamped
 
 
-def validate(data: Dict[str, Any]) -> List[str]:
+def validate(data: dict[str, Any]) -> list[str]:
     problems = [f"unknown setting '{key}'" for key in _unknown_keys(data, DEFAULTS)]
     if data.get("schema") != SCHEMA_VERSION:
         problems.append(f"'schema' must be {SCHEMA_VERSION}")
