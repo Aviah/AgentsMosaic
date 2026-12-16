@@ -1,12 +1,41 @@
-#!/usr/bin/env python3
-"""Entry point of the agentsmosaic tool. Needs only python3 (3.9 or newer)."""
+#!/bin/sh
+# Launcher of the agentsmosaic tool.
+#
+# Runs the tool with a Python 3.14 that uv provides. Everything else the tool
+# needs ships in this plugin, so a call needs no network and writes no cache.
 
-import sys
-from pathlib import Path
+set -eu
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 
-from agentsmosaic.cli import main  # noqa: E402
+find_uv() {
+    if command -v uv >/dev/null 2>&1; then
+        command -v uv
+        return 0
+    fi
+    for candidate in "$HOME/.local/bin/uv" "$HOME/.cargo/bin/uv" /opt/homebrew/bin/uv /usr/local/bin/uv; do
+        if [ -x "$candidate" ]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
 
-if __name__ == "__main__":
-    sys.exit(main())
+if ! uv=$(find_uv); then
+    echo "agentsmosaic: uv was not found. Install it (https://docs.astral.sh/uv/), then run /mosaic:setup." >&2
+    exit 127
+fi
+
+# Sandboxed sessions cannot write to uv's default cache folder. A cache folder
+# the user set with UV_CACHE_DIR is used; otherwise uv runs without a cache.
+if [ -n "${UV_CACHE_DIR:-}" ]; then
+    cache_option=""
+else
+    cache_option="--no-cache"
+fi
+
+# --no-project, --no-config: the repo the tool works in must not affect how it runs.
+# shellcheck disable=SC2086  # cache_option is one flag or nothing
+exec "$uv" run --quiet $cache_option --no-project --no-config --python 3.14 -- \
+    python "$root/lib/agentsmosaic_main.py" "$@"

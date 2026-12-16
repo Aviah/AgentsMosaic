@@ -16,16 +16,7 @@ from typing import Any, Dict, List, Tuple
 from .errors import MosaicError
 from .util import to_iso
 
-try:  # the bundled copy, shipped with the plugin
-    from ._vendor import yaml  # type: ignore[attr-defined]
-except ImportError:  # pragma: no cover - development fallback
-    try:
-        import yaml  # type: ignore[no-redef]
-    except ImportError as exc:  # pragma: no cover
-        raise MosaicError(
-            "PyYAML is missing. The plugin ships it under lib/agentsmosaic/_vendor/yaml; "
-            "see that folder's README."
-        ) from exc
+from ._vendor import yaml  # the bundled copy, shipped with the plugin
 
 _FENCE = "---"
 _HEADING = re.compile(r"^## +(.+?)\s*$")

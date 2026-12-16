@@ -300,6 +300,12 @@ def add_log(repo: Repo, track: TrackRef, text: str) -> None:
 # --- tasks: creation -------------------------------------------------------------
 
 
+def _task_id_taken(repo: Repo, task_id: str) -> bool:
+    return any(
+        next(repo.state_dir(state).glob(f"{task_id}_*.md"), None) is not None for state in schema.STATES
+    )
+
+
 def create_task(
     repo: Repo,
     title: str,
@@ -316,7 +322,7 @@ def create_task(
     repo.require_initialized()
     track = track or repo.current_track()
     task_id = new_id(8)
-    while any(repo.state_dir(state).glob(f"{task_id}_*.md") for state in schema.STATES):
+    while _task_id_taken(repo, task_id):
         task_id = new_id(8)
     doc = Document(
         meta={
@@ -582,10 +588,11 @@ def finish_done(repo: Repo) -> TaskRef:
         raise Refused(f"task {task.id} cannot be finished yet:\n  " + "\n  ".join(problems))
     _require_only_own_mosaic_changes(repo, task)
     _check_branch_mosaic_changes(repo, task.id, track.branch, "HEAD")
-    behind = repo.git.commits_ahead("HEAD", track.branch)
+    # Only landed work counts: the lead's bookkeeping commits change nothing but .mosaic/.
+    behind = repo.git.commits_ahead("HEAD", track.branch, excluding=MOSAIC_DIR)
     if behind:
         raise Refused(
-            f"this branch is {behind} commit(s) behind the integration branch. Commit your work, run "
+            f"this branch is {behind} landed commit(s) behind the integration branch. Commit your work, run "
             f"'git merge {track.branch}', re-run the readiness checks on the result, then run done again."
         )
     task = _move_task(repo, task, schema.DONE, _history_entry(schema.DONE))
@@ -696,6 +703,18 @@ def _land_next(task_id: str) -> str:
     )
 
 
+_CONFLICT_MARKER = re.compile(r"^(<{7}|>{7})( |$)", re.MULTILINE)
+
+
+def _has_conflict_markers(path: Path) -> bool:
+    """Whether a file still holds git's conflict markers. A deleted file has none."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except (FileNotFoundError, IsADirectoryError):
+        return False
+    return _CONFLICT_MARKER.search(text) is not None
+
+
 def land(
     repo: Repo,
     task_id: str,
@@ -731,7 +750,9 @@ def land(
     if resume:
         if in_progress != task_id:
             raise Refused(f"no landing of task {task_id} is in progress")
-        unresolved = repo.git.unmerged_files()
+        # The lead resolves by editing files; it does not run git. A conflicted file
+        # counts as resolved once no conflict markers are left in it.
+        unresolved = [path for path in repo.git.unmerged_files() if _has_conflict_markers(repo.root / path)]
         if unresolved:
             raise MergeConflict("these files still have conflicts", unresolved, _land_next(task_id))
         repo.git.add_all()

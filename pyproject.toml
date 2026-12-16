@@ -1,0 +1,23 @@
+[project]
+name = "agentsmosaic"
+version = "0.1.0"
+description = "File-based, in-repo task management for parallel agents, as a Claude Code plugin."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.14"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    # Source of the copy bundled in lib/agentsmosaic/_vendor/yaml.
+    "pyyaml>=6.0.2",
+]
+
+[tool.uv]
+# The tool runs from the plugin folder; it is not installed as a package.
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["lib"]

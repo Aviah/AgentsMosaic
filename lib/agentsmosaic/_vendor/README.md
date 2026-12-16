@@ -1,23 +1,27 @@
 # Bundled third-party code
 
 This folder holds the one library the tool needs beyond Python's standard
-library, so that users need nothing but `python3`.
+library, so that a call to the tool needs no install step and no network.
 
 ## PyYAML
 
-- Expected location: `yaml/` in this folder (the pure-Python package, the
-  contents of `lib/yaml/` from the PyYAML source distribution).
-- License: MIT. Keep its `LICENSE` file next to the package as `yaml/LICENSE`.
-- Only `yaml.safe_load` and `yaml.safe_dump` are used.
+- Version: 6.0.5
+- Location: `yaml/`, the pure-Python package copied unchanged from the PyYAML
+  wheel on PyPI.
+- Left out: `cyaml.py` and the compiled `_yaml` extension. PyYAML falls back
+  to its pure-Python reader and writer when they are missing.
+- License: MIT, in `yaml/LICENSE`.
+- Used: only `yaml.safe_load` and `yaml.safe_dump`.
 
-Status: **not bundled yet.** Until it is, the tool falls back to a PyYAML
-installed in the running Python, and fails with a clear message if there is
-none.
+## Updating
 
-To bundle it, from the plugin's root, with a development environment that
-has PyYAML installed:
+Raise the `pyyaml` version in the `dev` group of `pyproject.toml`, run
+`uv sync`, then from the repo root:
 
-    python -c "import yaml, shutil, pathlib; shutil.copytree(pathlib.Path(yaml.__file__).parent, 'lib/agentsmosaic/_vendor/yaml', ignore=shutil.ignore_patterns('__pycache__', '*.so', '*.pyd'))"
+    rm -r lib/agentsmosaic/_vendor/yaml
+    mkdir lib/agentsmosaic/_vendor/yaml
+    cp .venv/lib/python3.14/site-packages/yaml/*.py lib/agentsmosaic/_vendor/yaml/
+    rm lib/agentsmosaic/_vendor/yaml/cyaml.py
+    cp .venv/lib/python3.14/site-packages/pyyaml-*.dist-info/licenses/LICENSE lib/agentsmosaic/_vendor/yaml/
 
-Then add PyYAML's LICENSE file as `lib/agentsmosaic/_vendor/yaml/LICENSE` and
-record the bundled version here.
+Record the new version above and run the tests.

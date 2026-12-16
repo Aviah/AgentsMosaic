@@ -86,5 +86,11 @@ def planned(repo: Repo) -> Planned:
     return Planned(repo=repo, track=repo.find_track(track.full), tasks=[repo.find_task(t.id) for t in tasks])
 
 
+def with_local_config(repo: Repo, text: str) -> Repo:
+    """Write config.local.yaml and return a fresh Repo that reads it, as the next CLI call would."""
+    (repo.mosaic / "config.local.yaml").write_text(text, encoding="utf-8")
+    return Repo(repo.root)
+
+
 def worker_repo(claim: dict) -> Repo:
     return Repo(Path(claim["worktree"]))

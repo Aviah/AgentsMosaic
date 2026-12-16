@@ -10,7 +10,7 @@ from agentsmosaic import fingerprint, ops, schema
 from agentsmosaic.errors import MergeConflict, Refused, ValidationFailed
 from agentsmosaic.store import Repo
 
-from conftest import Planned, fill, git, record_decision, worker_repo
+from conftest import Planned, fill, git, record_decision, with_local_config, worker_repo
 
 
 def commit_work(worktree: Path, message: str = "work") -> None:
@@ -141,8 +141,7 @@ def test_dependencies_first_list_and_area_hold_tasks_back(repo: Repo) -> None:
 
 
 def test_parallel_limit(planned: Planned) -> None:
-    repo = planned.repo
-    (repo.mosaic / "config.local.yaml").write_text("limits:\n  parallel_workers: 1\n", encoding="utf-8")
+    repo = with_local_config(planned.repo, "limits:\n  parallel_workers: 1\n")
     ops.claim(repo, planned.tasks[0].id)
     with pytest.raises(Refused):
         ops.claim(repo, planned.tasks[1].id)
@@ -441,8 +440,7 @@ def test_check_reports_finished_lost_and_timed_out_workers(planned: Planned, mon
 
 
 def test_board_pauses_after_too_many_unfinished_tasks(planned: Planned) -> None:
-    repo = planned.repo
-    (repo.mosaic / "config.local.yaml").write_text("limits:\n  pause_after_unfinished: 1\n", encoding="utf-8")
+    repo = with_local_config(planned.repo, "limits:\n  pause_after_unfinished: 1\n")
     ops.lead_drop(repo, planned.tasks[0].id, "not needed")
     board = ops.status(repo, repo.find_track(planned.track.full))
     assert board["unfinished"] >= board["pause_after_unfinished"]

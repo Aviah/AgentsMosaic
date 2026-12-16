@@ -111,8 +111,12 @@ class Git:
         output = self.run("ls-tree", "-r", "--name-only", ref, "--", path, check=False)
         return output.splitlines() if output else []
 
-    def commits_ahead(self, base: str, tip: str) -> int:
-        return int(self.run("rev-list", "--count", f"{base}..{tip}"))
+    def commits_ahead(self, base: str, tip: str, excluding: Optional[str] = None) -> int:
+        """Commits in ``tip`` that ``base`` lacks; with ``excluding``, only those that change other paths."""
+        args = ["rev-list", "--count", f"{base}..{tip}"]
+        if excluding:
+            args += ["--", ".", f":(exclude){excluding}"]
+        return int(self.run(*args))
 
     # -- changing things -----------------------------------------------------
 

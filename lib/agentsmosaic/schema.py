@@ -264,7 +264,8 @@ def validate_task(task: Document, state: Optional[str] = None) -> List[str]:
 def done_gate(task: Document, minimum: int, maximum: Optional[int]) -> List[str]:
     """What must be in a task before it can be finished."""
     problems: List[str] = []
-    count = len(alternatives_of(task))
+    recorded = [alt_id for alt_id, _summary in alternatives_of(task)]
+    count = len(recorded)
     if count < minimum:
         problems.append(
             f"{count} alternative(s) recorded under '## Alternatives'; at least {minimum} required "
@@ -272,8 +273,14 @@ def done_gate(task: Document, minimum: int, maximum: Optional[int]) -> List[str]
         )
     if maximum is not None and count > maximum:
         problems.append(f"{count} alternatives recorded; at most {maximum} allowed for this task")
-    if task.meta.get("selected_alternative") is None:
+    selected = task.meta.get("selected_alternative")
+    if selected is None:
         problems.append("'selected_alternative' is not set")
+    elif selected not in recorded:
+        problems.append(
+            f"'selected_alternative' is '{selected}', which is not one of the recorded alternatives"
+            f" ({', '.join(recorded) or 'none'})"
+        )
     if not task.section(SEC_RATIONALE):
         problems.append("'## Rationale' is empty: say why the selected alternative was chosen")
     if not task.section(SEC_RESULT):
