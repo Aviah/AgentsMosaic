@@ -11,7 +11,7 @@ parallel, each in its own git worktree with only its task in context. Everything
 and committed, so after any interruption the repo shows exactly where things stand.
 
 > **Status: early, under active development.** The file layout and commands may still change. Use it only on a
-> repo you can afford to lose: a fresh clone or one with a backup.
+> backed-up repo: a fresh clone or one with a backup.
 >
 > The plugin writes to your repo and makes commits in it. Its agents work with Claude Code's own tools, so what
 > they can reach outside the repo is set by your Claude Code permissions and sandbox, not by this plugin.
