@@ -26,6 +26,8 @@ TRACKS_DIR = "tracks"
 RUN_DIR = "run"
 TRACK_BRANCH_PREFIX = "mosaic/"
 TASK_BRANCH_PREFIX = "mosaic-task/"
+# Where the work of an attempt that did not land is kept for the developer to look at.
+KEPT_BRANCH_PREFIX = "mosaic-kept/"
 
 
 @dataclass(frozen=True)
@@ -109,6 +111,11 @@ class Repo:
     @staticmethod
     def task_branch(task_id: str) -> str:
         return TASK_BRANCH_PREFIX + task_id
+
+    @staticmethod
+    def kept_branch(task_id: str, attempt: int | str = "") -> str:
+        """The branch that keeps one attempt's work; with no attempt, the prefix of all of a task's."""
+        return f"{KEPT_BRANCH_PREFIX}{task_id}-{attempt}"
 
     @staticmethod
     def track_branch(full: str) -> str:

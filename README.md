@@ -153,7 +153,7 @@ What each one is for:
 | `when_finished` | What the session may do by itself when a track is closed. Empty means nothing leaves your machine. |
 | `limits.parallel_workers` | More workers finish sooner. They also load your machine and your account more, and race more often at landing. |
 | `limits.check_after_minutes` | When the lead first looks at a worker that has not reported. Before that, silence is normal. |
-| `limits.worker_timeout_minutes` | A worker past it is told to stop and its task is released, so a stuck worker does not spend tokens for hours. A task that needs longer is usually too big. |
+| `limits.worker_timeout_minutes` | A worker past it is told to stop and its task is taken back, so a stuck worker does not spend tokens for hours. A task that needs longer is usually too big. |
 | `limits.task_attempts` | A task that failed this many times has a problem in the task itself, so it comes to you instead of going to one more worker. |
 | `limits.track_tokens` | A token budget for one track. Once it is passed, the lead stops dispatching and asks you. `null` means no budget. |
 | `limits.pause_after_unfinished` | Many tasks that ended dropped or waiting for your input mean the plan does not fit the code, or needs your decisions first. The board shows `PAUSE` and the lead asks you. It clears as you answer the tasks. |
@@ -183,9 +183,16 @@ All of it is local. Nothing pushes, pulls or fetches, and commit hooks are never
 | The tool, for the lead | Start a track | a new branch `mosaic/<track>`, one commit |
 | | Claim a task | one commit, a new branch `mosaic-task/<task>`, a new worktree under `.mosaic/run/worktrees/` |
 | | Land a task | one commit on the integration branch (a squash of the task branch); the worktree and task branch are removed |
-| | Release, answer, drop, close, back out of a landing | one commit each |
+| | Take a task back (`unclaim`) | one commit; the worktree and task branch are removed, and what the worker made is kept on a branch `mosaic-kept/<task>-<attempt>` |
+| | Answer, drop, close, back out of a landing | one commit each |
 | A worker, in its own worktree only | Commit its work | `git add`, `git commit` |
 | | Bring its branch up to date before finishing | `git merge` of the integration branch |
+
+A worker's work is deleted only once it has landed. When a task is taken back instead (the worker stalled or
+timed out, or the lead gave up on the landing), everything the worker made, committed or not, stays on a
+`mosaic-kept/` branch for you to read or copy from, and the task's question names it. Uncommitted work is saved
+there the way `git stash` saves it: as a commit on no working branch, without running commit hooks, because it
+is kept, not landed. The tool deletes these branches when the task lands in a later attempt or is dropped.
 
 Like a developer before asking for a merge, each worker updates its branch and re-runs the checks, so a landing
 normally just goes through. If another task landed in the moment between, the lead resolves that conflict itself.

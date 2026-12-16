@@ -64,8 +64,9 @@ class Git:
 
     def branches(self, prefix: str) -> list[str]:
         """Local branch names that start with a prefix."""
-        output = self.run("for-each-ref", "--format=%(refname:short)", f"refs/heads/{prefix}")
-        return output.splitlines() if output else []
+        # git's own pattern matches whole parts of a name only, so the prefix is applied here.
+        output = self.run("for-each-ref", "--format=%(refname:short)", "refs/heads/")
+        return [name for name in output.splitlines() if name.startswith(prefix)]
 
     def is_clean(self) -> bool:
         return not self.status_lines()
@@ -159,6 +160,18 @@ class Git:
         """Commit what is staged. The repo's commit hooks run as usual."""
         self.run("commit", "-m", message)
         return self.head()
+
+    def snapshot(self, message: str) -> str:
+        """Record the working tree as it is, committed or not, in a commit that is on no branch.
+
+        This saves work, it does not land it, so like ``git stash`` it runs no
+        hooks and moves no branch. With nothing uncommitted it is just HEAD.
+        """
+        self.run("add", "--all")
+        tree = self.run("write-tree")
+        if tree == self.run("rev-parse", "HEAD^{tree}"):
+            return self.run("rev-parse", "HEAD")
+        return self.run("commit-tree", tree, "-p", "HEAD", "-m", message)
 
     def create_branch(self, name: str, start: str = "HEAD") -> None:
         self.run("branch", name, start)

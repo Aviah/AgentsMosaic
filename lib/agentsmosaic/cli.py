@@ -228,13 +228,10 @@ def _conflict(args: argparse.Namespace) -> None:
     _print(args, result, text or f"The landing of {result['task']} has no conflicted files left.")
 
 
-def _release(args: argparse.Namespace) -> None:
-    result = ops.release(_repo(args), args.task, args.reason, to=args.to)
-    _print(
-        args,
-        result,
-        f"Released {result['task']} to {result['state']} after attempt {result['attempts']}. Partial work discarded.",
-    )
+def _unclaim(args: argparse.Namespace) -> None:
+    result = ops.unclaim(_repo(args), args.task, args.reason, to=args.to)
+    work = f"Its work is kept on the branch {result['kept']}." if result["kept"] else "The worker had made nothing."
+    _print(args, result, f"Unclaimed {result['task']} to {result['state']} after attempt {result['attempts']}. {work}")
 
 
 def _answer(args: argparse.Namespace) -> None:
@@ -412,7 +409,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     add("conflict", _conflict, "show the conflict of the landing in progress: each file and what each side did")
 
-    sub = add("release", _release, "take back a claimed task; partial work is discarded")
+    sub = add("unclaim", _unclaim, "take back a claimed task; what the worker made is kept on a branch")
     sub.add_argument("task")
     sub.add_argument("--reason", required=True)
     sub.add_argument("--to", choices=(schema.BACKLOG, schema.AWAITING_INPUT))

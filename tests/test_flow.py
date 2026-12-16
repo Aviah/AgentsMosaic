@@ -662,17 +662,96 @@ def test_a_task_that_depends_on_an_unanswered_task_waits(repo: Repo) -> None:
 # --- limits -----------------------------------------------------------------------
 
 
-def test_release_returns_to_backlog_then_to_awaiting_input(planned: Planned) -> None:
+def test_unclaim_returns_to_backlog_then_to_awaiting_input(planned: Planned) -> None:
     repo, task = planned.repo, planned.tasks[0]
     claim = ops.claim(repo, task.id)
-    assert ops.release(repo, task.id, "timeout")["state"] == schema.BACKLOG
+    result = ops.unclaim(repo, task.id, "timeout")
+    assert result["state"] == schema.BACKLOG
+    assert result["kept"] is None  # the worker had made nothing
     assert not Path(claim["worktree"]).exists()
+    assert not repo.git.branch_exists(claim["branch"])
 
     ops.claim(repo, task.id)
-    assert ops.release(repo, task.id, "timeout")["state"] == schema.AWAITING_INPUT
-    released = repo.find_task(task.id)
-    assert "timeout" in released.doc.section(schema.SEC_QUESTIONS)
-    assert schema.claim_count(released.doc) == 2
+    assert ops.unclaim(repo, task.id, "timeout")["state"] == schema.AWAITING_INPUT
+    unclaimed = repo.find_task(task.id)
+    assert "timeout" in unclaimed.doc.section(schema.SEC_QUESTIONS)
+    assert schema.claim_count(unclaimed.doc) == 2
+
+
+# --- work that did not land is kept -----------------------------------------------
+
+
+def test_unclaim_keeps_what_the_worker_made_committed_or_not(planned: Planned) -> None:
+    repo, task = planned.repo, planned.tasks[0]
+    claim = ops.claim(repo, task.id)
+    worktree = Path(claim["worktree"])
+    (worktree / "app.py").write_text(MORNING, encoding="utf-8")
+    commit_work(worktree)
+    (worktree / "app.py").write_text(EVENING, encoding="utf-8")  # changed again, not committed
+    (worktree / "draft.py").write_text("DRAFT = 1\n", encoding="utf-8")  # new, never added
+
+    kept = ops.unclaim(repo, task.id, "stalled", to=schema.AWAITING_INPUT)["kept"]
+    assert kept == repo.kept_branch(task.id, 1)
+    assert git(repo.root, "show", f"{kept}:app.py") + "\n" == EVENING
+    assert git(repo.root, "show", f"{kept}:draft.py") == "DRAFT = 1"
+    assert git(repo.root, "show", f"{kept}~1:app.py") + "\n" == MORNING  # the worker's own commit is under it
+    # only the worktree and the task branch are gone, and nothing of it reached the integration branch
+    assert not worktree.exists()
+    assert not repo.git.branch_exists(claim["branch"])
+    assert repo.git.is_clean()
+    assert "good morning" not in (repo.root / "app.py").read_text(encoding="utf-8")
+    assert f"`{kept}`" in repo.find_task(task.id).doc.section(schema.SEC_QUESTIONS)
+
+
+def test_unclaim_keeps_the_branch_of_a_worker_whose_worktree_is_gone(planned: Planned) -> None:
+    repo, task = planned.repo, planned.tasks[0]
+    claim = ops.claim(repo, task.id)
+    worktree = Path(claim["worktree"])
+    (worktree / "app.py").write_text(MORNING, encoding="utf-8")
+    commit_work(worktree)
+    git(repo.root, "worktree", "remove", "--force", str(worktree))
+
+    kept = ops.unclaim(repo, task.id, "worker lost")["kept"]
+    assert git(repo.root, "show", f"{kept}:app.py") + "\n" == MORNING
+
+
+def test_finished_work_is_kept_when_the_lead_gives_up_on_its_landing(planned: Planned) -> None:
+    repo, late = planned.repo, planned.tasks[1]
+    _race(planned)
+    with pytest.raises(MergeConflict):
+        ops.land(repo, late.id)
+    ops.land(repo, late.id, abort=True)
+
+    kept = ops.unclaim(repo, late.id, "conflicts with the intent of the other task", to=schema.AWAITING_INPUT)["kept"]
+    assert git(repo.root, "show", f"{kept}:app.py") + "\n" == EVENING
+    assert (repo.root / "app.py").read_text(encoding="utf-8") == MORNING
+
+
+def test_each_attempt_is_kept_until_the_task_lands(planned: Planned) -> None:
+    repo, task = planned.repo, planned.tasks[0]
+    for attempt, text in ((1, MORNING), (2, EVENING)):
+        claim = ops.claim(repo, task.id)
+        (Path(claim["worktree"]) / "app.py").write_text(text, encoding="utf-8")
+        to = schema.BACKLOG if attempt == 1 else schema.AWAITING_INPUT
+        assert ops.unclaim(repo, task.id, "timeout", to=to)["kept"] == repo.kept_branch(task.id, attempt)
+    assert len(repo.git.branches(repo.kept_branch(task.id))) == 2
+
+    ops.answer(repo, task.id, "allow more time")
+    repo = with_local_config(repo, "limits:\n  task_attempts: 3\n")
+    finish(planned, ops.claim(repo, task.id), "app.py", MORNING)
+    ops.land(repo, task.id)
+    assert repo.git.branches(repo.kept_branch(task.id)) == []
+
+
+def test_kept_work_goes_when_the_task_is_dropped(planned: Planned) -> None:
+    repo, task = planned.repo, planned.tasks[0]
+    claim = ops.claim(repo, task.id)
+    (Path(claim["worktree"]) / "app.py").write_text(MORNING, encoding="utf-8")
+    kept = ops.unclaim(repo, task.id, "timeout", to=schema.AWAITING_INPUT)["kept"]
+    assert repo.git.branch_exists(kept)
+
+    ops.lead_drop(repo, task.id, "not needed after all")
+    assert not repo.git.branch_exists(kept)
 
 
 def test_check_reports_finished_lost_and_timed_out_workers(planned: Planned, monkeypatch: pytest.MonkeyPatch) -> None:

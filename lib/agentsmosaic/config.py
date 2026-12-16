@@ -71,7 +71,7 @@ DEFAULTS: dict[str, Any] = {
         # that, silence is normal and checking only spends the lead's context.
         "check_after_minutes": 15,
         # How long one worker may run. A worker past it is told to stop and its
-        # task is released, so a stuck worker does not spend tokens for hours. A
+        # task is taken back, so a stuck worker does not spend tokens for hours. A
         # task that needs longer is usually too big and should be split.
         "worker_timeout_minutes": 45,
         # How many times a task is given to a worker. A task that fails this many

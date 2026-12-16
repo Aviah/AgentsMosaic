@@ -4,7 +4,7 @@ Who runs what:
 
 - the planner: ``create_task``, ``plan_done``
 - the lead, on the track's integration branch: ``setup_done``, ``claim``, ``land``,
-  ``release``, ``answer``, ``lead_drop``, ``add_log``, ``close_track``
+  ``unclaim``, ``answer``, ``lead_drop``, ``add_log``, ``close_track``
 - a worker, in its task's worktree: ``finish_done``, ``finish_await``, ``finish_drop``,
   ``create_task`` (for discovered work)
 """
@@ -480,6 +480,47 @@ def _discard_worktree(repo: Repo, task_id: str) -> None:
             pass
 
 
+def _keep_work(repo: Repo, task_id: str, track: TrackRef, attempt: int) -> str | None:
+    """Put what a worker made, committed or not, on a branch of its own, before the worktree goes.
+
+    Work is deleted only once it has landed. An attempt that ends any other way
+    may still hold something worth reading or copying, so it stays on a "kept"
+    branch until the task lands or is dropped. Returns the branch, or None when
+    the worker made nothing.
+    """
+    main = Git(repo.main_root)
+    worktree = repo.worktree_path(task_id)
+    branch = repo.task_branch(task_id)
+    if not main.branch_exists(branch):
+        return None
+    tip = branch
+    inside = Git(worktree)
+    # A folder that is not the task's checkout would make git act on the repo around it.
+    if worktree.is_dir() and inside.ok("rev-parse", "--git-dir") and inside.current_branch() == branch:
+        if inside.toplevel().resolve() == worktree.resolve():
+            try:
+                tip = inside.snapshot(f"unfinished work of task {task_id}, attempt {attempt}")
+            except GitError:
+                pass  # what the worker committed is still on its branch
+    if not main.commits_ahead(track.branch, tip):
+        return None
+    kept = repo.kept_branch(task_id, attempt)
+    if main.branch_exists(kept):
+        main.delete_branch(kept)
+    main.create_branch(kept, tip)
+    return kept
+
+
+def _drop_kept_work(repo: Repo, task_id: str) -> None:
+    """Delete the kept branches of a task that has landed or was dropped."""
+    main = Git(repo.main_root)
+    for kept in main.branches(repo.kept_branch(task_id)):
+        try:
+            main.delete_branch(kept)
+        except MosaicError:
+            pass
+
+
 # --- the worker: reading the task and finishing -----------------------------------
 
 
@@ -826,7 +867,7 @@ def land(
             raise Refused(
                 f"the commit of this landing was tried {landing.attempts} time(s), which is the limit "
                 f"(limits.landing_attempts). Back out with 'agentsmosaic land {task_id} --abort', then hand the "
-                f'task to the developer: agentsmosaic release {task_id} --reason "..." --to awaiting_input'
+                f'task to the developer: agentsmosaic unclaim {task_id} --reason "..." --to awaiting_input'
             )
         _require_conflicts_resolved(repo, task_id, resolved, allow_markers)
         repo.git.add_all()
@@ -845,7 +886,7 @@ def land(
         if ending is None:
             raise Refused(
                 f"the worker of task {task_id} has not finished: its branch still has the task as claimed. "
-                "Send a worker back to it, or release the task."
+                "Send a worker back to it, or unclaim the task."
             )
         _check_branch_mosaic_changes(repo, task_id, "HEAD", branch)
         changes = fingerprint.differences(repo)
@@ -932,6 +973,8 @@ def _commit_landing(repo: Repo, track: TrackRef, task_id: str, landing: _Landing
         ) from error
     _Landing.clear(repo)
     _discard_worktree(repo, task_id)
+    if landed.state in (schema.DONE, schema.DROPPED):
+        _drop_kept_work(repo, task_id)
     return {
         "task": task_id,
         "state": landed.state,
@@ -966,14 +1009,17 @@ def _back_out_of_landing(repo: Repo, track: TrackRef, task: TaskRef, landing: _L
     return result
 
 
-# --- the lead: release, answer, drop ------------------------------------------------
+# --- the lead: unclaim, answer, drop ------------------------------------------------
 
 
-def release(repo: Repo, task_id: str, reason: str, to: str | None = None) -> dict[str, Any]:
-    """Take a claimed task back from a worker that crashed, stalled or timed out.
+def unclaim(repo: Repo, task_id: str, reason: str, to: str | None = None) -> dict[str, Any]:
+    """Take a claimed task back: from a worker that crashed, stalled or timed out, or after a landing was given up.
 
-    Partial work is discarded. With attempts left the task returns to backlog;
-    otherwise it goes to awaiting input with a question for the developer.
+    The opposite of ``claim``. The worktree goes; what the worker made is kept
+    on a branch (see ``_keep_work``). With attempts left the task returns to
+    backlog; otherwise it goes to awaiting input with a question for the
+    developer. The next attempt starts fresh from the integration branch: the
+    kept branch is for reading and copying from, since it may be behind.
     """
     repo.require_initialized()
     task = repo.find_task(task_id)
@@ -986,23 +1032,32 @@ def release(repo: Repo, task_id: str, reason: str, to: str | None = None) -> dic
     limit = repo.config.limit("task_attempts") or 1
     target = to or (schema.BACKLOG if attempts < limit else schema.AWAITING_INPUT)
     if target not in (schema.BACKLOG, schema.AWAITING_INPUT):
-        raise MosaicError("a released task goes to backlog or awaiting_input")
+        raise MosaicError("an unclaimed task goes to backlog or awaiting_input")
+    kept = _keep_work(repo, task_id, track, attempts)
     _discard_worktree(repo, task_id)
     if target == schema.AWAITING_INPUT:
+        work = (
+            f"What the worker made is kept on the branch `{kept}`, to read or copy from. It is not landed, and it "
+            "is deleted when this task lands or is dropped.\n\n"
+            if kept
+            else ""
+        )
         task.doc.append_to_section(
             schema.SEC_QUESTIONS,
             f"**Could not be completed ({now_iso()}).** Attempt {attempts} of {limit} ended with: {reason}.\n\n"
+            f"{work}"
             "Decision needed: how to proceed with this task. Options:\n\n"
             "- retry with the stronger profile (add it to the track's `demanding` list)\n"
             "- allow more time (raise `limits.worker_timeout_minutes`)\n"
             "- split it into smaller tasks (back to the planner)\n"
             "- drop it",
         )
-    task = _move_task(repo, task, target, _history_entry(target, note=reason))
-    _log(track, f"release `{task_id}` to {target} (attempt {attempts} of {limit}): {reason}")
+    task = _move_task(repo, task, target, _history_entry(target, note=reason, kept=kept))
+    where = f"; work kept on `{kept}`" if kept else ""
+    _log(track, f"unclaim `{task_id}` to {target} (attempt {attempts} of {limit}): {reason}{where}")
     repo.git.add(repo.relative(track.log_path))
-    repo.git.commit(f"mosaic: release {task_id} to {target}: {reason}")
-    return {"task": task_id, "state": target, "attempts": attempts}
+    repo.git.commit(f"mosaic: unclaim {task_id} to {target}: {reason}")
+    return {"task": task_id, "state": target, "attempts": attempts, "kept": kept}
 
 
 def answer(repo: Repo, task_id: str, text: str) -> TaskRef:
@@ -1040,6 +1095,7 @@ def lead_drop(repo: Repo, task_id: str, reason: str) -> TaskRef:
     _log(track, f"drop `{task_id}`: {reason.strip()}")
     repo.git.add(repo.relative(track.log_path))
     repo.git.commit(f"mosaic: drop {task_id}: {task.title}")
+    _drop_kept_work(repo, task_id)
     return task
 
 
@@ -1165,7 +1221,7 @@ def close_track(repo: Repo, track: TrackRef) -> dict[str, Any]:
     _require_track_branch(repo, track)
     board = status(repo, track)
     if board["counts"][schema.CLAIMED]:
-        raise Refused("tasks are still claimed; land or release them before closing the track")
+        raise Refused("tasks are still claimed; land or unclaim them before closing the track")
     track.doc.meta["closed_at"] = now_iso()
     repo.save_track(track)
     _log(track, "track closed")

@@ -54,10 +54,13 @@ refused as still having markers. Add `--allow-markers` once you are sure the rea
 
 - **The two tasks want different things:** keeping one change defeats the purpose of the other. Run
   `agentsmosaic land <id> --abort`, then
-  `agentsmosaic release <id> --reason "conflicts with the intent of <other id>" --to awaiting_input`, and log it.
+  `agentsmosaic unclaim <id> --reason "conflicts with the intent of <other id>" --to awaiting_input`, and log it.
   The user decides.
 - **The readiness checks fail after your resolution** and the cause is not plain: back out the same way and
-  release the task to awaiting input, with what you found as the reason.
+  unclaim the task to awaiting input, with what you found as the reason.
+
+In both cases the worker's finished work is not lost: `unclaim` keeps it on a branch and names it in the task's
+question.
 
 ## When it keeps happening
 
